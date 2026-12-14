@@ -110,6 +110,17 @@ echo "$VERSION" > "$STAGE/olo/VERSION"
 cp LICENSE "$STAGE/olo/LICENSE"
 BUNDLE="olo-$VERSION-$ARCH.tar.zst"
 tar -C "$STAGE" --owner=0 --group=0 --numeric-owner --sort=name -cf - olo | zstd -q -19 --long=27 -T0 -o "$OUT/$BUNDLE" -f
+# OLO_RELEASE_BUNDLE_ONLY=1 stops here with the bundle and its checksums
+# alone: no wallpapers, installer, AppImage or host programs
+# (tools/release-fork.sh). An upgrade needs only the bundle and its
+# checksum file, and keeps the wallpapers it has.
+if [ -n "${OLO_RELEASE_BUNDLE_ONLY:-}" ]; then
+    rm -rf "$OUT/stage-wallpapers" "$STAGE"
+    (cd "$OUT" && sha256sum "$BUNDLE" > "$BUNDLE.sha256" && sha512sum "$BUNDLE" > "$BUNDLE.sha512")
+    ls -l "$OUT/$BUNDLE"
+    echo "Olo $VERSION for $ARCH in $OUT (the bundle alone)."
+    exit 0
+fi
 # (The pictures are compressed already: packed fast.)
 WALLPAPERS="olo-wallpapers-$VERSION.tar.zst"
 bash tools/pack-wallpapers.sh "$OUT/stage-wallpapers" "$OUT/$WALLPAPERS"
