@@ -19,6 +19,7 @@ mod badges;
 mod board;
 mod brings_said;
 mod config;
+mod connections;
 mod elevation;
 mod fleet;
 mod file_manager;
@@ -28,12 +29,14 @@ mod home_upload;
 mod host_dialog;
 mod host_setup;
 mod host_wizard;
+mod integrations_tab;
 mod jobs_view;
 mod keyboard;
 mod keys_channel;
 mod launch_lead_dialog;
 mod change_harness_dialog;
 mod message_row;
+mod navigation;
 mod people;
 mod pin_draw;
 mod pin_pictures;
@@ -148,13 +151,14 @@ enum MainTab {
     Board,
     Pins,
     Vault,
+    Integrations,
     TokenPool,
     Screens,
     Activity,
 }
 
 impl MainTab {
-    const ALL: [MainTab; 7] = [MainTab::Agent, MainTab::Board, MainTab::Pins, MainTab::Vault, MainTab::TokenPool, MainTab::Screens, MainTab::Activity];
+    const ALL: [MainTab; 8] = [MainTab::Agent, MainTab::Board, MainTab::Pins, MainTab::Vault, MainTab::Integrations, MainTab::TokenPool, MainTab::Screens, MainTab::Activity];
 
     fn index(self) -> usize {
         Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
@@ -171,6 +175,8 @@ const FILES_LINGER: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct SavedWindowState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    navigation: Option<navigation::Saved>,
     host_id: Option<String>,
     tree_id: Option<String>,
     agent_handle: Option<String>,
@@ -181,6 +187,8 @@ struct SavedWindowState {
     /// older build saved. (Their order is the saved state's: Jobs is fourth.)
     #[serde(default)]
     board_view: usize,
+    #[serde(default)]
+    integrations: Vec<integrations_tab::Place>,
     /// How the person sorted each of the window's other tables (by its list's id): its
     /// column's English title (a pin's table's, "pin/PROJECT/PIN/…": as its agent gave it), and
     /// ascending. None in what an older build saved.
@@ -323,6 +331,9 @@ struct ProjectStart {
 
 #[derive(Clone)]
 enum Msg {
+    Go(isize),
+    ResumeVisit(u64, bool),
+    VisitReady(u64, std::sync::Weak<ArmadaConn>, Result<Option<Box<navigation::Loaded>>, ()>),
     /// The status line's people pressed, where they are: the list of who is here.
     WhosHere(Bounds<Pixels>),
     /// A person chosen from that list (their handle): what they have in front of them now,
@@ -366,7 +377,7 @@ enum Msg {
     RemovePathLimits,
     OpenDeprovisionWizard,
     OpenDeprovisionPreview(host_setup::VaultWarning),
-    HostsUpdated(Vec<HostEntry>, Option<String>, LocalUserConfig, bool),
+    HostsUpdated(Vec<HostEntry>, Option<String>, LocalUserConfig, host_dialog::Change),
     HostSaved(HostEntry, LocalUserConfig),
     HostDeprovisioned(String),
     /// Start Fresh… on the notice that the settings file didn't read: its question.
@@ -383,7 +394,7 @@ enum Msg {
     /// Close on the notice's whole, shown from the menu bar's line.
     HideSettingsNotice,
     OpenProviderLoginDialog(CliKind),
-    ProviderAuthUpdated(CliKind, AgyAuthStatus),
+    ProviderAuthUpdated(u64, CliKind, AgyAuthStatus),
     SetProviderPool(CliKind, bool),
     /// The Launch Lead Agent dialog, its harness chosen where one is given.
     OpenLaunchLeadDialog(Option<CliKind>),
@@ -451,7 +462,7 @@ enum Msg {
     OpenVaultImportDialog,
     OpenVaultAddDialog,
     /// An item the host has put in the Vault, from this app: imported (true) or added by hand.
-    VaultItemLanded(VaultItemSummary, bool),
+    VaultItemLanded(u64, VaultItemSummary, bool),
     RemoveSelectedVaultItem,
     /// The Vault tab's notice of the update that shared it with every agent, closed.
     CloseVaultNotice,
@@ -476,8 +487,9 @@ enum Msg {
     SelectFillVaultField(Option<(String, String)>),
     // (Boxed, as the daemon's pushes below are: a whole snapshot of a host is over a
     // kilobyte, and every message would be as large.)
-    /// A connection asked for ended: which asking it was ([`ArmadaApp::connect_generation`]).
-    Connected(u64, Result<Box<ConnectedPayload>, String>),
+    HostPush(String, u64, Box<ServerPush>),
+    HostLost(String, u64),
+    Connected(String, u64, Result<Box<ConnectedPayload>, String>),
     /// A snapshot read on a connection: applied only while it is still the app's (one read
     /// on the host before, answered after a switch, was laid over the new host's).
     Refreshed(std::sync::Weak<ArmadaConn>, Result<Box<FullSnapshot>, String>),
@@ -487,10 +499,10 @@ enum Msg {
     /// app's (by its host's id, one read before a daemon was updated, and answered after the
     /// app connected to the new one, was taken for the new one's).
     StatusLoaded(std::sync::Weak<ArmadaConn>, Option<Box<(DaemonStatus, Vec<TreeSummary>)>>),
-    ActionResult(Result<String, String>),
+    ActionResult(u64, u64, Result<String, String>),
     /// An action of [`ArmadaApp::run_daemon_action`]'s answered (or failed): said as
     /// [`Msg::ActionResult`] is, and no longer waited on.
-    ActionDone(Result<String, String>),
+    ActionDone(u64, u64, Result<String, String>),
     /// A call that met no answer from the host (the transport's words): said on the status
     /// line in a person's words, the transport's in its tip, until the host answers again.
     CallTrouble(std::sync::Weak<ArmadaConn>, String),
@@ -549,6 +561,7 @@ enum Msg {
     Arrival(olo_kit_base::notify::NoteEvent),
     /// The selection of the Vault tab's table changed.
     VaultPicked,
+    Integrations(integrations_tab::Action),
     VaultSetUp,
     VaultSetUpWith(String, elevation::Credentials),
     VaultSetUpDone(String, Result<bool, String>),
@@ -558,7 +571,7 @@ enum Msg {
     /// A row's own menu asked for in the Vault tab's table.
     VaultContext(usize, olo_kit::Point<olo_kit::Pixels>),
     /// A tree's jobs and the daemon's slots, as just asked for.
-    JobsLoaded(String, Option<Vec<JobRecord>>, Option<Vec<SlotInfo>>, Option<Vec<LockInfo>>),
+    JobsLoaded(u64, String, Option<Vec<JobRecord>>, Option<Vec<SlotInfo>>, Option<Vec<LockInfo>>),
     Ports(ports_view::Action),
     /// Status ▸ Jobs' own.
     Jobs(crate::jobs_view::JobsMsg),
@@ -588,9 +601,10 @@ enum Msg {
     /// A choice in View ▸ Terminal.
     TerminalLook(TerminalLook),
     /// The host stopped sending updates, or a probe found the connection gone.
+    #[cfg(test)]
     PushEnded(std::sync::Weak<ArmadaConn>),
     /// Only the attempt that scheduled this retry can still need it.
-    AutoReconnect(u64),
+    AutoReconnect(String, u64),
     NetworkChanged(bool),
     /// The host's key, never seen before, trusted: remembered, and connected to again.
     TrustHost(Box<crate::transport::HostKey>),
@@ -711,8 +725,9 @@ struct ArmadaApp {
     /// The host's entry as the connection there now was made to it (its address, its keys
     /// permission): the keys channel is opened only while the entry is still that.
     connected_host: Option<crate::config::HostEntry>,
-    /// How many connections have been asked for: one that ends after another was asked is
-    /// let go (a late one, to a host's address before an edit, got the new address's keys).
+    navigation: navigation::Navigation,
+    connections: connections::Connections,
+    /// Identifies the current visit, including a return to the same host.
     connect_generation: u64,
     /// Whether the connection being made gives the agent's terminal the keyboard: the
     /// window's first, and one the person asked for (a host chosen, Retry); never one made
@@ -723,10 +738,7 @@ struct ArmadaApp {
     connecting: bool,
     /// Which try at connecting again by itself this is, after the host went quiet; 0: none.
     reconnect_try: u32,
-    retry_pending: bool,
     online: bool,
-    moved_during_dial: bool,
-    sign_in: Arc<transport::SignIn>,
     connection_error: Option<String>,
     /// What became of the person's own last action (its words, whether it failed), for a
     /// moment ([`Self::say`]): gone when another replaces it, the tree shown changes, or its
@@ -827,8 +839,6 @@ struct ArmadaApp {
     /// Where this app says what it has in front of it (a daemon with a presence channel).
     presence_out: Option<transport::PresenceOut>,
     quick: quick_answers::Answers,
-    /// The connection's pushes, as this window hears them: let go with it.
-    hearing: Option<transport::Hearing>,
     /// When the window last applied a push of each kind a listing holds.
     pushed: pushed::Pushed,
     /// What it said last there.
@@ -900,6 +910,7 @@ struct ArmadaApp {
     /// English title, and ascending ([`ArmadaApp::sorted`]).
     table_sorts: std::collections::BTreeMap<String, (String, bool)>,
     vault_pane: crate::vault_tab::VaultPane,
+    integrations: integrations_tab::Pane,
     vault_setting_up: Option<String>,
     /// The tree's Agent Pins, and what the person has put in their controls.
     pins: Vec<olo_armada_proto::PinInfo>,
@@ -1143,15 +1154,14 @@ impl ArmadaApp {
             messenger: cx.messenger(),
             connected_host_id: None,
             connected_host: None,
+            navigation: navigation::Navigation::new(saved.as_ref().filter(|_| settings_unread.is_none()).and_then(|s| s.navigation.clone())),
+            connections: Default::default(),
             connect_generation: 0,
             connect_gives_keyboard: true,
             ever_connected: false,
             connecting: false,
             reconnect_try: 0,
-            retry_pending: false,
             online: true,
-            moved_during_dial: false,
-            sign_in: Arc::default(),
             connection_error: None,
             toast: None,
             upload: None,
@@ -1202,7 +1212,6 @@ impl ArmadaApp {
             people: people::People::default(),
             presence_out: None,
             quick: Default::default(),
-            hearing: None,
             pushed: pushed::Pushed::default(),
             place_said: None,
             notices: None,
@@ -1241,6 +1250,7 @@ impl ArmadaApp {
             jobs_pane: crate::jobs_view::JobsPane::new(saved.as_ref().and_then(|s| s.jobs.as_ref()), jobs_look, cx),
             table_sorts: saved.as_ref().map(|s| s.table_sorts.iter().filter(|(id, _)| !id.starts_with("pin/")).map(|(id, sort)| (id.clone(), sort.clone())).collect()).unwrap_or_default(),
             vault_pane: Default::default(),
+            integrations: integrations_tab::Pane::new(saved.as_ref().map(|s| s.integrations.clone()).unwrap_or_default(), cx),
             pins: Vec::new(),
             pins_pane: crate::pins::PinsPane::sorted(
                 saved.as_ref().map(|s| s.table_sorts.iter().filter(|(id, _)| id.starts_with("pin/")).map(|(id, sort)| (id.clone(), sort.clone())).collect()).unwrap_or_default(),
@@ -1311,6 +1321,10 @@ impl ArmadaApp {
                 "board" | "status" => MainTab::Board,
                 "pins" | "agent-pins" => MainTab::Pins,
                 "vault" | "passwords" => MainTab::Vault,
+                "mcps" | "mcps-skills" | "skills" => {
+                    app.integrations.start_skills = arg_tab == "skills";
+                    MainTab::Integrations
+                }
                 "pool" | "token-pool" | "providers" => MainTab::TokenPool,
                 "screens" | "agent-screens" => MainTab::Screens,
                 "activity" => MainTab::Activity,
@@ -1427,8 +1441,10 @@ impl ArmadaApp {
             }
         }
 
-        let target_host = saved.and_then(|s| s.host_id).or_else(|| app.config.active_host_id.clone()).or_else(|| app.config.hosts.first().map(|h| h.id.clone()));
+        let valid = |id: &String| app.config.hosts.iter().any(|host| host.id == *id);
+        let target_host = saved.and_then(|s| s.host_id).filter(valid).or_else(|| app.config.active_host_id.clone().filter(valid)).or_else(|| app.config.hosts.first().map(|h| h.id.clone()));
         if let Some(hid) = target_host {
+            app.config.active_host_id = Some(hid.clone());
             app.connect_host(&hid, cx);
         }
 
@@ -1461,10 +1477,6 @@ impl ArmadaApp {
         self.status.as_ref().map_or("", |s| s.home.as_str())
     }
 
-    /// The app's connection, as it is now, is the one terminal input is typed through.
-    /// The connection changed: what is typed goes through the new one, and the host's
-    /// terminals ask this desktop for SSH keys through it (where the host's entry allows
-    /// it), the last connection's keys channel closed.
     /// Who else is here, worked out again from what the daemon said (once a push, and as
     /// the trees' names change). Only a daemon with presence channels says it: an older
     /// one listed each app's requests for an instant, and nobody is shown of that.
@@ -1485,6 +1497,7 @@ impl ArmadaApp {
             MainTab::Board => PlaceTab::Board,
             MainTab::Pins => PlaceTab::Pins,
             MainTab::Vault => PlaceTab::Vault,
+            MainTab::Integrations => PlaceTab::Other,
             MainTab::TokenPool => PlaceTab::TokenPool,
             MainTab::Screens => PlaceTab::Screens,
             MainTab::Activity => PlaceTab::Activity,
@@ -1565,6 +1578,7 @@ impl ArmadaApp {
         self.notices = Some((first, more, urgent, line));
     }
 
+    /// Keep terminal input and requests for SSH keys on the foreground connection.
     fn typing_through_conn(&mut self) {
         self.typing_conn.set(self.conn.clone().map(|conn| (conn, self.host_key())));
         self.keys_conn += 1;
@@ -1625,6 +1639,7 @@ impl ArmadaApp {
             MainTab::Pins => self.pins_pane.fields().chain(self.pins_bar_drawn.then_some(&self.pins_message.field)).collect(),
             MainTab::Activity if !self.activity.split.collapsed() && !self.activity.split.gave_way() => self.pins_pane.fields().collect(),
             MainTab::Screens => vec![&self.screen_name_field],
+            MainTab::Integrations if self.integrations.filter_drawn => vec![&self.integrations.filter],
             _ => Vec::new(),
         };
         if let Some(field) = shown.into_iter().find(|field| field.is_focused(cx)) {
@@ -1734,153 +1749,9 @@ impl ArmadaApp {
         }
     }
 
-    /// A connection to `host_id` the person asked for (or the window's first).
-    fn connect_host(&mut self, host_id: &str, cx: &mut Cx<Self>) {
-        // Reconnect during an outage asks for the next try now. Keep the key
-        // and the retry policy only for the same host and sign-in.
-        if self.reconnect_try == 0 || !self.config.hosts.iter().any(|host| host.id == host_id && self.sign_in.matches(host)) {
-            self.cancel_reconnect();
-        }
-        self.connect_gives_keyboard = true;
-        self.make_connection(host_id, cx);
-    }
-
-    /// A connection made again by itself (after a drop, or as news is asked for): the
-    /// keyboard stays where the person has it, unless the window has had none yet.
-    fn connect_again(&mut self, host_id: &str, cx: &mut Cx<Self>) {
-        self.connect_gives_keyboard = false;
-        self.make_connection(host_id, cx);
-    }
-
-    fn cancel_reconnect(&mut self) {
-        self.connect_generation += 1;
-        self.connecting = false;
-        self.retry_pending = false;
-        self.reconnect_try = 0;
-        self.sign_in = Arc::default();
-    }
-
-    fn remote_chosen(&self) -> bool {
-        self.config.hosts.iter().any(|host| Some(&host.id) == self.config.active_host_id.as_ref() && !host.is_local())
-    }
-
-    fn retry_connection(&mut self, cx: &mut Cx<Self>) {
-        // A dial can lose its route before the old push stream ends.
-        if self.conn.take().is_some() {
-            self.ports = Default::default();
-            self.hearing = None;
-            self.presence_out = None;
-            self.place_said = None;
-            self.attached_agent = None;
-            self.people.gone();
-            self.people_changed();
-            // Keep the host and PTY ids for keys queued during the outage.
-            self.typing_through_conn();
-            if let Some(host) = self.connected_host_id.clone() {
-                self.file_managers_reconnecting(&host, cx);
-            }
-        }
-        self.connecting = true;
-        self.retry_pending = true;
-        self.reconnect_try = self.reconnect_try.saturating_add(1);
-        if self.online || !self.remote_chosen() {
-            let delay = match self.reconnect_try {
-                1 => 300,
-                n => (1000 << (n - 2).min(4)).min(15_000),
-            };
-            // Window tests wait for the host to answer, with the gaps shortened.
-            let delay = if cfg!(test) { 20 } else { delay };
-            cx.after(std::time::Duration::from_millis(delay), Msg::AutoReconnect(self.connect_generation));
-        }
-        cx.invalidate();
-    }
-
-    fn probe_connection(&self, cx: &mut Cx<Self>) {
-        let Some(conn) = self.conn.clone() else { return };
-        let to = cx.messenger();
-        olo_kit::app_kit::pool::run(move || {
-            if !conn.probe() {
-                to.send(Msg::PushEnded(Arc::downgrade(&conn)));
-            }
-        })
-        .detach();
-    }
-
-    fn make_connection(&mut self, host_id: &str, cx: &mut Cx<Self>) {
-        let Some(host) = self.config.hosts.iter().find(|h| h.id == host_id).cloned() else { return };
-        // (Under test, a host that leads anywhere but a test's own fails here, on the window's
-        // thread, which the test hears, before its worker would dial it: `transport::test_roads`.)
-        #[cfg(test)]
-        crate::transport::test_roads::may_connect(&host, "a window's connection");
-        // (What passed on another host isn't this one's, whatever its trees are named; a
-        // reconnection to the same host keeps it.)
-        if self.config.active_host_id.as_deref() != Some(host.id.as_str()) {
-            self.board_pane.fleet.tree_changed();
-        }
-        // (Another host than the one shown: its project is let go of as the next is asked
-        // for, kept as this host's to come back to, so the next host's name never stands
-        // over its rows.)
-        if self.connected_host_id.as_deref().is_some_and(|shown| shown != host.id) {
-            self.set_active_tree(None, cx);
-        }
-        if self.reconnect_try == 0 || self.config.active_host_id.as_deref() != Some(host_id) {
-            self.config.active_host_id = Some(host.id.clone());
-            self.keep_settings(cx);
-        }
-        self.connecting = true;
-        self.retry_pending = false;
-        self.moved_during_dial = false;
-        self.sign_in = Arc::new(self.sign_in.next(&host));
-        let sign_in = self.sign_in.clone();
-        self.connection_error = None;
-        self.call_trouble = None;
-        let user = self.config.user.clone();
-        // (The window's project asked for on the host it was shown on, and only there:
-        // another host's of the same id is another project, and that host keeps the
-        // person's own choice there, in their profile. Asked of every host, a project left
-        // on one was shown on the next where an id matched, "terminals" on every one.)
-        let shown_on = self.connected_host_id.as_deref().or(self.restored_host.as_deref());
-        let active_tree = self.active_tree.clone().filter(|_| shown_on == Some(host.id.as_str()));
-        let hid = host.id.clone();
-        self.connect_generation += 1;
-        let generation = self.connect_generation;
-        // (This app's presence channel on the last connection, said to the same host for it
-        // to let go: another host never had it.)
-        let replaces = self.people.mine().filter(|_| self.connected_host_id.as_deref() == Some(host.id.as_str()));
-
-        cx.work(
-            move || -> Result<Box<ConnectedPayload>, String> {
-                let deadline = std::time::Instant::now() + transport::CONNECT_WAIT;
-                let (conn, hello) = ArmadaConn::connect_until(&host, &user, &sign_in, deadline)?;
-                let conn = Arc::new(conn);
-                let (status, profile) = match hello {
-                    ResponseData::Hello { status, profile, .. } => (status, profile),
-                    _ => return Err("unexpected Hello response from olo-armadad".into()),
-                };
-                // (Its pushes heard before the host is listed, and kept till the window has the
-                // listing: one pushed between the listing and a stream opened after it was
-                // never shown. On its presence channel, which makes its person present and
-                // says what it has in front of it; on an older daemon's push stream.)
-                let hearing = conn.hear(status.presence_channel, replaces, transport::remaining(deadline)?)?;
-                let snapshot = fetch_snapshot_until(&conn, active_tree.or(profile.active_tree.clone()), None, deadline)?;
-                let daemon_behind = crate::host_setup::daemon_is_behind(&status);
-                Ok(Box::new(ConnectedPayload { host_id: hid, host, conn, status, daemon_behind, profile, snapshot, hearing }))
-            },
-            move |done| Msg::Connected(generation, done),
-        );
-        cx.invalidate();
-    }
-
     fn refresh_live(&mut self, cx: &mut Cx<Self>) {
         self.clear_message_history_asked();
-        let Some(conn) = self.conn.clone() else {
-            if !self.connecting
-                && let Some(hid) = self.config.active_host_id.clone()
-            {
-                self.connect_again(&hid, cx);
-            }
-            return;
-        };
+        let Some(conn) = self.conn.clone() else { return };
         let tree = self.active_tree.clone();
         let asked = Some(self.pushed.count());
         let from = Arc::downgrade(&conn);
@@ -2436,8 +2307,9 @@ impl ArmadaApp {
         // (The agent shown stays, while it is there; its row is lit where the tree is next
         // drawn, in the order drawn then: `keep_agent_row`. On initial load with Show Stopped
         // off, prefer a running agent rather than silently pinning a hidden stopped one.)
+        let restoring = self.restoring_agent();
         let ordered = self.ordered_agents();
-        if self.selected_agent.as_ref().is_none_or(|sel| !ordered.iter().any(|(a, _)| &a.handle == sel)) {
+        if !restoring && self.selected_agent.as_ref().is_none_or(|sel| !ordered.iter().any(|(a, _)| &a.handle == sel)) {
             let pick = if self.sidebar_show_stopped {
                 ordered.first()
             } else {
@@ -2767,6 +2639,7 @@ impl ArmadaApp {
         // and why, never the daemon's "no live PTY" in red.)
         let waits = agent.start_waits.as_ref().map(|wait| format!("{}\r\n\x1b[?25l", olo_kit::tr!("{} starts at {}: {}.", handle, start_wait_time(wait), wait.why)));
         let (tree, who) = (tree_id.clone(), handle.clone());
+        let (visit, project) = (self.connect_generation, self.project_generation);
         cx.work(
             move || match conn
                 .call_reply(Request::PtyAttach { tree_id: tree_id.clone(), handle: handle.clone(), cols, rows, present, view_seq })
@@ -2789,7 +2662,7 @@ impl ArmadaApp {
                 // next writes, said quietly over the pane, never "invalid value" in red.)
                 Ok(Err((code, _))) if code == "snapshot_err" => AttachAnswer::Refused,
                 Ok(Err((_, e))) => {
-                    messenger.send(Msg::ActionResult(Err(e)));
+                    messenger.send(Msg::ActionResult(visit, project, Err(e)));
                     AttachAnswer::Failed
                 }
             },
@@ -3096,6 +2969,7 @@ impl ArmadaApp {
                 cx.invalidate();
             }));
         }
+        let (visit, project) = (self.connect_generation, self.project_generation);
         cx.work(
             move || {
                 // (The daemon's refusal is said as it is, in its words; an answer that never
@@ -3131,7 +3005,7 @@ impl ArmadaApp {
                     (ActionSaid::Jobs { one, many }, _) => olo_kit::words::count(0, one, many),
                 })
             },
-            Msg::ActionDone,
+            move |res| Msg::ActionDone(visit, project, res),
         );
     }
 
@@ -3269,6 +3143,8 @@ impl ArmadaApp {
             .checked(self.tab == MainTab::Pins)
             .item("Vault", "tab.vault")
             .checked(self.tab == MainTab::Vault)
+            .item("MCPs & Skills", "tab.integrations")
+            .checked(self.tab == MainTab::Integrations)
             .item("Providers", "tab.pool")
             .checked(self.tab == MainTab::TokenPool)
             .item("Agent Screens", "tab.screens")
@@ -3280,6 +3156,11 @@ impl ArmadaApp {
             .enabled(!self.is_disconnected() && self.side_foldable_open > 0)
             .item("Expand All", "tree.open-all")
             .enabled(!self.is_disconnected() && self.side_foldable_closed > 0);
+        if self.tab == MainTab::Integrations {
+            view_menu = view_menu.separator()
+                .item("MCP Servers", "integrations.servers").checked(!self.integrations.skills())
+                .item("Skills", "integrations.skills").checked(self.integrations.skills());
+        }
         // (The pins folded or opened, all of them: on the Pins tab, where the daemon keeps
         // folds. A pin's own is in its menu and on its box's latch.)
         {
@@ -3347,7 +3228,7 @@ impl ArmadaApp {
         all.extend(files_menu);
         // (And, while Agent Screens lists the host's, its commands on the screens selected.)
         all.extend(screens_shown.then(|| self.screens_menu(Menu::new("Screen"))));
-        all.extend([tree_menu, agent_menu, view_menu]);
+        all.extend([tree_menu, agent_menu, view_menu, olo_kit::history::go_items(Menu::new("Go"), self.can_go(-1), self.can_go(1))]);
         all
     }
 
@@ -3386,6 +3267,7 @@ impl ArmadaApp {
         self.side_foldable_open = view.foldable_open;
         self.side_foldable_closed = view.foldable_closed;
         self.keep_agent_row();
+        self.restore_anchor(cx);
 
         self.sidebar_search.update(cx, |s, cx| s.set_facets(facets.clone(), cx));
         let host_labels: Vec<SharedString> = self.config.hosts.iter().map(|h| SharedString::from(h.shown_label())).collect();
@@ -3423,7 +3305,9 @@ impl ArmadaApp {
         // less than two rows. As the tree picker, shown wherever a host had trees, did on any
         // host with agents.)
         let (edge, gap) = Self::sidebar_spacing(tight_v);
-        let mut col = div().flex().flex_col().gap(px(gap)).px(px(m::SPACING)).pt(px(edge)).pb(px(edge + foot)).size_full().child(host_bar);
+        let mut col = div().flex().flex_col().gap(px(gap)).px(px(m::SPACING)).pt(px(edge)).pb(px(edge + foot)).size_full()
+            .children(self.navigation.in_sidebar.then(|| self.arrows(cx)))
+            .child(host_bar);
         // (Who the app acts as on the host is said in the window's status line: a lone
         // name under the host's pop-up was a row of the agents' list, unexplained.)
         let _ = user_summary;
@@ -3926,6 +3810,9 @@ impl ArmadaApp {
     fn sidebar_fixed_h(&self, tight_v: bool, foot: f32, width: f32, with_filter: bool) -> f32 {
         let (edge, gap) = Self::sidebar_spacing(tight_v);
         let mut h = 2.0 * edge + foot + m::CONTROL_HEIGHT + gap;
+        if self.navigation.in_sidebar {
+            h += m::CONTROL_HEIGHT + gap;
+        }
         // (The sudo line's two buttons, under the host's warnings.)
         if self.conn.is_some() && self.status.is_some() && self.agents_sudo_said().is_some() {
             h += olo_kit::widgets::SMALL_BUTTON_HEIGHT + gap;
@@ -4697,7 +4584,9 @@ impl View for ArmadaApp {
     }
 
     fn save_state(&mut self, cx: &mut Cx<Self>) -> Option<String> {
+        self.note_place(cx, true);
         let saved = SavedWindowState {
+            navigation: if self.settings_unread.is_none() { self.navigation.saved() } else { None },
             host_id: self.config.active_host_id.clone(),
             // (The project shown, of the host it was shown on: none while another is being
             // connected to, whose projects aren't that one's.)
@@ -4707,6 +4596,7 @@ impl View for ArmadaApp {
             sidebar_width: Some(self.side_pane.width()),
             sidebar_collapsed: self.side_pane.collapsed(),
             board_view: self.board_pane.view.index(),
+            integrations: self.integrations.places.clone(),
             table_sorts: self.table_sorts.iter().chain(&self.pins_pane.sorts).map(|(id, sort)| (id.clone(), sort.clone())).collect(),
             jobs: Some(self.jobs_pane.kept()),
             activity_sort: self.activity.sort,
@@ -4741,6 +4631,8 @@ impl View for ArmadaApp {
             return true;
         }
         match command {
+            "back" => self.message(Msg::Go(-1), cx),
+            "forward" => self.message(Msg::Go(1), cx),
             "host.manage" | "host.edit" => self.message(Msg::OpenManageHosts, cx),
             "host.setup" | "host.add" => self.message(Msg::OpenSetupWizard(false), cx),
             "host.update" => self.message(Msg::UpdateHost, cx),
@@ -4840,6 +4732,7 @@ impl View for ArmadaApp {
                     self.message(Msg::Message(message_row::MessageMsg::StepHistory(from, 1)), cx);
                 }
             }
+            "refresh" if self.tab == MainTab::Integrations => self.message(Msg::Integrations(integrations_tab::Action::Refresh), cx),
             "refresh" => {
                 self.refresh_live(cx);
                 if self.tab == MainTab::Agent
@@ -4868,6 +4761,8 @@ impl View for ArmadaApp {
             "pins.fold-all" => self.message(Msg::Pins(crate::pins::PinsMsg::Fold(Vec::new(), Some(true))), cx),
             "pins.open-all" => self.message(Msg::Pins(crate::pins::PinsMsg::Fold(Vec::new(), Some(false))), cx),
             "tab.vault" => self.message(Msg::SelectTab(MainTab::Vault.index()), cx),
+            "tab.integrations" => self.message(Msg::SelectTab(MainTab::Integrations.index()), cx),
+            "integrations.servers" | "integrations.skills" => self.message(Msg::Integrations(integrations_tab::Action::View(command == "integrations.skills")), cx),
             "tab.pool" => self.message(Msg::SelectTab(MainTab::TokenPool.index()), cx),
             "tab.screens" => self.message(Msg::SelectTab(MainTab::Screens.index()), cx),
             "screens.stop" | "screens.delete" | "screens.take-control" => self.screens_menu_command(command, cx),
@@ -4970,18 +4865,76 @@ impl View for ArmadaApp {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        self.note_place(cx, false);
         self.refresh_details();
         let win_w = f32::from(cx.viewport_size().width).max(MIN_WIDTH);
         let win_h = f32::from(cx.viewport_size().height).max(MIN_HEIGHT);
         // (Its keys as a terminal's window gets them: Olo Agent Armada is one of Olo's
         // terminals to the keyboard, `app_keys::OLO_TERMINALS`.)
         let menus = self.menus(cx);
+        // (Each tab's count, and what it counts in words: `badges`, one rule for all.)
+        let (tab_badges, badge_tips) = self.tab_badges();
+
+        let panes = self.side_pane.panes(win_w, REST_MIN);
+        let rest_w = match panes {
+            Panes::Both(sw) => (win_w - sw - 2.0 * m::WINDOW_INSET - 8.0).max(260.0),
+            _ => (win_w - 2.0 * m::WINDOW_INSET - 8.0).max(260.0),
+        };
+
+        // (The tabs' form, from what fits their view's own width, the workspace's less its
+        // sides: the long names where each shows whole beside its count, else the short
+        // ones, else a pop-up over the page, which names where the window is and has the
+        // others. Never a name cut: guessed at 500 and 760 points, the short names with
+        // two counts were cut at 1.5× in a vertical third, "Provi…", "Activ…", found-3.
+        // The kit's measure is in whole points, the same at every scale, kept by all it
+        // depends on (the names, their counts, the language): a width it fits by less than
+        // a point is one form, not two by turns.)
+        let tabs_w = match panes {
+            Panes::Both(sw) => win_w - sw,
+            _ => win_w,
+        } - 2.0 * m::SPACING;
+        let room = (tabs_w + 0.001).floor();
+        let tab_view = |names: [&'static str; 8]| TabView::new("armada-tabs", names.map(SharedString::from).to_vec(), self.tab.index()).badges(tab_badges.clone());
+        // (At one room the form only gets shorter: a count that comes and needs the room
+        // shortens the names, or folds them, at once; one that goes (most often by the
+        // person's own click on its tab, which clears its count) lengthens them only when
+        // the room changes. Lengthened in place, every tab was renamed and moved under the
+        // pointer: in Russian, Закрепы chosen after Активность became Закрепы агентов and
+        // Экраны moved 26 points, found-6 c.)
+        // (Kept by the names' own measure with no counts as well as by the room: a language
+        // or a look changed while the app runs measures them anew, and every form is tried
+        // again. A count never changes `room`, the window's width less the agents' list's.)
+        let bare = |names: [&'static str; 8]| TabView::new("armada-tabs", names.map(SharedString::from).to_vec(), self.tab.index()).whole_width();
+        let taken_at = (room, bare(LONG_TABS), bare(SHORT_TABS));
+        let least = match self.tabs_form {
+            (at, form) if at == taken_at => form,
+            _ => TabsForm::Long,
+        };
+        let long = (least == TabsForm::Long).then(|| tab_view(LONG_TABS)).filter(|t| t.whole_width() <= room).map(|t| (TabsForm::Long, t));
+        let short = || (least != TabsForm::Folded).then(|| tab_view(SHORT_TABS)).filter(|t| t.whole_width() <= room).map(|t| (TabsForm::Short, t));
+        let tabs = long.or_else(short);
+        self.tabs_form = (taken_at, tabs.as_ref().map_or(TabsForm::Folded, |(form, _)| *form));
+        let tabs = tabs.map(|(_, t)| t);
+        let folded = tabs.is_none();
+        self.tabs_folded = folded;
         // (The notice that the settings didn't read or save: across the window under its menu
         // bar, what is laid out under it having the window less its height; or, in a short
         // window, in the menu bar's line right of its titles, and its whole, where shown,
         // over the page.)
         let titles_end = crate::settings_notice::titles_end(&menus);
         let raw_h = f32::from(cx.viewport_size().height);
+        // Keep the tab strip at its measured width. A short sidebar needs
+        // the arrows' row for the list, especially under host warnings.
+        let sidebar = !matches!(panes, Panes::Rest);
+        let arrows_x = titles_end + m::SPACING;
+        let arrows_end = arrows_x + 2.0 * m::CONTROL_HEIGHT;
+        // Budget for the arrows, host, project and filter rows, both
+        // one-line warnings and three agent rows between the two bars.
+        let sidebar_min = 2.0 * m::SPACING + 4.0 * (m::CONTROL_HEIGHT + m::STACK) + 2.0 * (m::LABEL_ROW + m::STACK) + SIDEBAR_LIST_LEAST;
+        let short_sidebar = win_h - olo_kit::menu::BAR_HEIGHT - 22.0 < sidebar_min + if folded { m::SECTION - m::SPACING } else { 0.0 };
+        let in_bar = self.settings_unread.is_none() && arrows_end <= win_w - m::WINDOW_INSET && if sidebar { short_sidebar } else { !folded };
+        self.navigation.in_sidebar = sidebar && !in_bar && self.settings_unread.is_none();
+        let titles_end = if in_bar { arrows_end } else { titles_end };
         let notice = self.settings_notice(win_w, raw_h, titles_end, cx);
         let (notice_under, notice_line, notice_whole) = match notice {
             Some(crate::settings_notice::Notice::Under(under, h)) => (Some((under, h)), None, None),
@@ -4998,53 +4951,9 @@ impl View for ArmadaApp {
         let tool_menus = menus.clone();
         let menu_bar = MenuBar::said(cx, menus, Self::menus, olo_kit::menu::on_command, true);
 
-        // (Each tab's count, and what it counts in words: `badges`, one rule for all.)
-        let (tab_badges, badge_tips) = self.tab_badges();
-
-        let panes = self.side_pane.panes(win_w, REST_MIN);
-        let rest_w = match panes {
-            Panes::Both(sw) => (win_w - sw - 2.0 * m::WINDOW_INSET - 8.0).max(260.0),
-            _ => (win_w - 2.0 * m::WINDOW_INSET - 8.0).max(260.0),
-        };
-
         let show_status_bar = win_h >= 270.0;
         let tight_v = win_h < TIGHT_WINDOW_H;
-        // (The tabs' form, from what fits their view's own width, the workspace's less its
-        // sides: the long names where each shows whole beside its count, else the short
-        // ones, else a pop-up over the page, which names where the window is and has the
-        // others. Never a name cut: guessed at 500 and 760 points, the short names with
-        // two counts were cut at 1.5× in a vertical third, "Provi…", "Activ…", found-3.
-        // The kit's measure is in whole points, the same at every scale, kept by all it
-        // depends on (the names, their counts, the language): a width it fits by less than
-        // a point is one form, not two by turns.)
-        let tabs_w = match panes {
-            Panes::Both(sw) => win_w - sw,
-            _ => win_w,
-        } - 2.0 * m::SPACING;
-        let room = (tabs_w + 0.001).floor();
-        let tab_view = |names: [&'static str; 7]| TabView::new("armada-tabs", names.map(SharedString::from).to_vec(), self.tab.index()).badges(tab_badges.clone());
-        // (At one room the form only gets shorter: a count that comes and needs the room
-        // shortens the names, or folds them, at once; one that goes (most often by the
-        // person's own click on its tab, which clears its count) lengthens them only when
-        // the room changes. Lengthened in place, every tab was renamed and moved under the
-        // pointer: in Russian, Закрепы chosen after Активность became Закрепы агентов and
-        // Экраны moved 26 points, found-6 c.)
-        // (Kept by the names' own measure with no counts as well as by the room: a language
-        // or a look changed while the app runs measures them anew, and every form is tried
-        // again. A count never changes `room`, the window's width less the agents' list's.)
-        let bare = |names: [&'static str; 7]| TabView::new("armada-tabs", names.map(SharedString::from).to_vec(), self.tab.index()).whole_width();
-        let taken_at = (room, bare(LONG_TABS), bare(SHORT_TABS));
-        let least = match self.tabs_form {
-            (at, form) if at == taken_at => form,
-            _ => TabsForm::Long,
-        };
-        let long = (least == TabsForm::Long).then(|| tab_view(LONG_TABS)).filter(|t| t.whole_width() <= room).map(|t| (TabsForm::Long, t));
-        let short = || (least != TabsForm::Folded).then(|| tab_view(SHORT_TABS)).filter(|t| t.whole_width() <= room).map(|t| (TabsForm::Short, t));
-        let tabs = long.or_else(short);
-        self.tabs_form = (taken_at, tabs.as_ref().map_or(TabsForm::Folded, |(form, _)| *form));
-        let tabs = tabs.map(|(_, t)| t);
-        let folded = tabs.is_none();
-        self.tabs_folded = folded;
+
         // (Folded, no panel is round the page; in one, the panel's foot puts the page's
         // last row (a footer's buttons, the Activity tab's Save) a section and more above
         // the status line. So folded, the page keeps a section's room under it, and the
@@ -5081,6 +4990,7 @@ impl View for ArmadaApp {
                 MainTab::Board => self.build_board_tab(cx, rest_w, tab_h),
                 MainTab::Pins => self.build_pins_page(cx, rest_w, tab_h),
                 MainTab::Vault => self.build_vault_tab(cx, rest_w, tab_h),
+                MainTab::Integrations => self.build_integrations_tab(cx, rest_w, tab_h),
                 MainTab::TokenPool => self.build_providers_tab(cx, rest_w, tab_h),
                 MainTab::Screens => self.build_screens_tab(cx, rest_w, tab_h),
                 MainTab::Activity => self.build_activity_tab(cx, rest_w, tab_h),
@@ -5102,14 +5012,32 @@ impl View for ArmadaApp {
                 })
                 .collect();
             let mut head = div().flex().flex_row().items_center().gap(px(m::TIGHT)).w_full().flex_shrink_0();
-            if self.side_pane.alone() {
-                head = if self.tab == MainTab::Screens && self.screens_pane.compact_back_in_section {
-                    head.child(ArrowButton::back("Show Screens").on_click(cx.msg(Msg::Screens(crate::screens_tab::ScreensMsg::ShowList))))
-                } else {
-                    head.child(ArrowButton::back("Show Agents").on_click(cx.msg(Msg::ShowSidebar)))
-                };
+            if !sidebar && self.settings_unread.is_none() {
+                head = head.child(self.arrows(cx));
             }
-            head = head.child(MenuField::new("armada-section", names, self.tab.index()).name("Section").on_change(cx.msg_with(|i: &usize| Msg::SelectTab(*i))));
+            let section = MenuField::new("armada-section", names, self.tab.index()).name("Section").on_change(cx.msg_with(|i: &usize| Msg::SelectTab(*i)));
+            // The folded Agent header keeps Actions at the window inset.
+            let inset = if self.tab == MainTab::Agent { m::WINDOW_INSET - m::SPACING } else { 0.0 };
+            let space = room - inset - section.natural_width() - 2.0 * (m::CONTROL_HEIGHT + m::TIGHT);
+            head = head.pr(px(inset)).child(section);
+            if self.side_pane.alone() {
+                let (label, action) = if self.tab == MainTab::Screens && self.screens_pane.compact_back_in_section {
+                    ("Show Screens", Msg::Screens(crate::screens_tab::ScreensMsg::ShowList))
+                } else {
+                    ("Show Agents", Msg::ShowSidebar)
+                };
+                let mut button = Button::new(label);
+                if self.tab == MainTab::Agent {
+                    // Leave a gap past the terminal lock to the left of Actions.
+                    use olo_kit::widgets::{LOCK_BUTTON_WIDTH, MENU_MARK_ROOM, button_width};
+                    button = button.min_width(button_width("Actions", true) + MENU_MARK_ROOM + LOCK_BUTTON_WIDTH + 2.0 * m::TIGHT);
+                }
+                head = head.child(div().flex_1()).child(if button.natural_width() + m::TIGHT <= space {
+                    button.on_click(cx.msg(action)).into_element()
+                } else {
+                    ArrowButton::back(label).on_click(cx.msg(action)).into_element()
+                });
+            }
             right_workspace.flex().flex_col().gap(px(m::STACK)).child(head).child(div().flex_1().min_h_0().w_full().child(active_page))
         };
 
@@ -5141,6 +5069,10 @@ impl View for ArmadaApp {
             .w_full()
             .flex_shrink_0()
             .child(menu_bar)
+            .children(in_bar.then(|| {
+                let top = (olo_kit::menu::BAR_HEIGHT - m::CONTROL_HEIGHT) / 2.0;
+                div().absolute().left(px(arrows_x)).top(px(top)).child(self.arrows(cx))
+            }))
             .children(notice_line.map(|(line, x, width)| div().absolute().top(px(0.0)).left(px(x)).w(px(width)).h(px(olo_kit::menu::BAR_HEIGHT)).child(line)))
             .children(update_line.map(|(line, x, width)| div().absolute().top(px(0.0)).left(px(x)).w(px(width)).h(px(olo_kit::menu::BAR_HEIGHT)).child(line)));
         root = root
@@ -5169,12 +5101,28 @@ impl View for ArmadaApp {
             let shadow = canvas(|g, b| style::soft_shadow(g, b, &theme::palette())).paint_key(style::key("settings-notice-shadow")).absolute().inset_0();
             div().absolute().top(px(below_bar)).left(px(m::SPACING)).right(px(m::SPACING)).child(shadow).child(whole)
         }));
-        root.into_element()
+        root.track_focus(&self.navigation.fallback).capture_key_down(cx.listener(Self::capture_navigation))
+            .on_mouse_down(MouseButton::Navigate(olo_kit::NavigationDirection::Back), cx.listener(Self::navigate_mouse))
+            .on_mouse_down(MouseButton::Navigate(olo_kit::NavigationDirection::Forward), cx.listener(Self::navigate_mouse))
+            .into_element()
+    }
+
+    fn window_closing(&mut self, cx: &mut Cx<Self>) {
+        self.close_hosts(cx);
     }
 
     fn message(&mut self, msg: Msg, cx: &mut Cx<Self>) {
+        if let Msg::HostPush(id, generation, push) = msg {
+            self.host_push(&id, generation, push, cx);
+            return;
+        }
+        if matches!(msg, Msg::SelectHost(_) | Msg::SelectTree(_) | Msg::SelectAgentRow | Msg::ShowAgent(_) | Msg::SelectTab(_) | Msg::Board(board::BoardMsg::View(_)) | Msg::Activity(activity_tab::ActivityMsg::Picked | activity_tab::ActivityMsg::Opened(_)) | Msg::Jobs(jobs_view::JobsMsg::Selected)) {
+            self.navigation.cancel_visit();
+            self.note_place(cx, true);
+        }
         let asked = self.asking_in_page();
         self.handle(msg, cx);
+        self.sync_integrations(cx);
         self.check_question(cx);
         if self.starting_project.as_ref().is_some_and(|(q, _)| !self.still_connected_by(&q.from))
             && let Some((_, alert)) = self.starting_project.take()
@@ -5190,12 +5138,99 @@ impl View for ArmadaApp {
 }
 
 impl ArmadaApp {
+    fn show_connected(&mut self, payload: ConnectedPayload, heard: Vec<ServerPush>, cx: &mut Cx<Self>) {
+        self.connecting = false;
+        self.connect_generation += 1;
+        self.board_pane.fleet.new_connection();
+        self.activity.asking = false;
+        self.activity.again = false;
+        self.people = people::People::default();
+        self.connected_host_id = Some(payload.host_id);
+        // (An address of the host's own opens here where the host is this
+        // computer, and nowhere else: `terminal_view::links`.)
+        let here = payload.host.is_local();
+        self.terminal.update(cx, |t, _| t.set_host_here(here));
+        self.jobs_pane.output.update(cx, |t, _| t.set_host_here(here));
+        self.connected_host = Some(payload.host);
+        self.remove_alert_left_with_host(cx);
+        // (Its snapshot has the counts; an ask of the last connection's
+        // is no reason to wait.)
+        self.status_asking = false;
+        self.status_ask_again = false;
+        // (The host's screens are asked for again, over this connection.)
+        self.screens_pane.reconnected();
+        self.status = Some(payload.status);
+        self.daemon_behind = payload.daemon_behind;
+        self.person_on_command_line = payload.conn.person_on_command_line();
+        self.profile = Some(payload.profile);
+        self.place_said = None;
+        self.reconnect_try = 0;
+        self.jobs_pane.reconnected();
+        // (A question open was of the last connection's host: confirmed, it
+        // removed the item of the same id from this one's. So was a fill
+        // sheet, and what it asked still out.)
+        self.pending_confirm = None;
+        self.close_fill_sheet();
+        self.ports = Default::default();
+        self.conn = Some(payload.conn);
+        self.pins_pane.link += 1;
+        self.activity.preview.retry_link_failures();
+        self.typing_through_conn();
+        self.connection_error = None;
+        self.call_trouble = None;
+        // (Nothing asked or told of the terminal shown over the last connection
+        // holds: asked for again over this one, what it pushes meanwhile kept.
+        // Record this connection's presence channel from `heard` before
+        // `apply_snapshot` attaches the first agent so `PtyAttach` names it.)
+        self.attached_agent = None;
+        self.people.gone();
+        if let Some(conn) = heard.iter().find_map(|p| match p {
+            ServerPush::Present { conn } => Some(*conn),
+            _ => None,
+        }) {
+            self.people.present(conn);
+        }
+        self.term_sync.connected_again();
+        (self.resizing, self.resize_wanted) = (None, None);
+        self.apply_snapshot(payload.snapshot, true, cx);
+        self.restore_saved_visit(cx);
+        if std::mem::replace(&mut self.connect_gives_keyboard, false) || !self.ever_connected {
+            self.keyboard_on_connect(cx);
+        }
+        self.ever_connected = true;
+        // (Opened on the Providers tab: what its badge counts is shown first,
+        // unless the person chose a row already.)
+        if self.tab == MainTab::TokenPool && self.program_list.state().single().is_none() && self.pool_account_list.state().single().is_none() {
+            self.show_first_fault(cx);
+        }
+        self.pool_pane = PoolPane::default();
+        self.skills_pane = crate::providers::SkillsPane::default();
+        // (With the connection's own listing: `providers::Asked`.)
+        self.probe_pool(crate::providers::Asked::WithListing, cx);
+        // (What was pushed while the host was listed, over the listing, as each
+        // push is: an agent's news older than the listing's is passed over, as
+        // ever; the rest, whole states told in the host's order, ends at the
+        // latest. Before anything is drawn.)
+        for push in heard {
+            self.message(Msg::Push(Box::new(push)), cx);
+        }
+        if std::mem::take(&mut self.retry_host_sync_after_connect)
+            && let Some(conn) = self.conn.clone()
+        {
+            cx.work(
+                move || {
+                    let _ = conn.call(Request::HostSyncRetry);
+                },
+                |()| Msg::HostSyncRetried,
+            );
+        }
+    }
+
     fn connection_said(&self) -> crate::host_dialog::HostsConnection {
         crate::host_dialog::HostsConnection {
             active_host_id: self.config.active_host_id.clone(),
             connected_host_id: if self.conn.is_some() { self.connected_host_id.clone() } else { None },
-            connecting: self.connecting,
-            connection_error: self.connection_error.clone(),
+            states: self.connections.states(),
             // (Agents there can't run containers: the account's podman service isn't on, as
             // its daemon says; a daemon from before says nothing.)
             containers_off: self.conn.is_some() && self.status.as_ref().and_then(|st| st.containers.as_ref()).is_some_and(|c| !c.on),
@@ -5227,11 +5262,12 @@ impl ArmadaApp {
             self.pushed.heard(push, self.active_tree.as_deref());
         }
         match msg {
+            Msg::Go(by) => self.go(by, cx),
+            Msg::ResumeVisit(serial, ok) => self.resume_visit(serial, ok, cx),
+            Msg::VisitReady(serial, from, r) => self.visit_ready(serial, from, r, cx),
             Msg::SelectHost(i) => {
                 if let Some(h) = self.config.hosts.get(i).cloned() {
-                    {
-                        self.connect_host(&h.id, cx);
-                    }
+                    self.connect_host(&h.id, cx);
                 }
             }
             Msg::SelectTree(i) => {
@@ -5396,6 +5432,7 @@ impl ArmadaApp {
                     self.activity_left();
                 }
                 if was == MainTab::Pins && self.tab != MainTab::Pins {
+                    self.navigation.mark_pin(None);
                     self.pins_left();
                 }
                 if was == MainTab::Screens && self.tab != MainTab::Screens {
@@ -5562,68 +5599,57 @@ impl ArmadaApp {
                     );
                 }
             }
-            Msg::HostsUpdated(hosts, active_id, user, reconnect) => {
-                self.config.hosts = hosts;
-                self.config.active_host_id = active_id.clone();
-                self.config.user = user;
-                self.keep_settings(cx);
-                // (Its keys off, or its address changed, from now: not at the reconnection.)
-                self.keys_channel_still_allowed();
-                if reconnect {
-                    if let Some(hid) = active_id {
-                        self.connect_host(&hid, cx);
-                    } else {
-                        self.cancel_reconnect();
-                        self.ports = Default::default();
-                        self.conn = None;
-                        self.close_fill_sheet();
-                        self.typing_through_conn();
-                        self.host_let_go(cx);
-                    }
+            Msg::HostsUpdated(hosts, active_id, user, change) => {
+                use host_dialog::Change;
+                if let Change::Disconnect(id) = change {
+                    self.disconnect_host(&id, cx);
+                    return;
                 }
+                if let Change::Deprovisioned(ref id) = change {
+                    self.disconnect_host(id, cx);
+                }
+                self.config.hosts = hosts;
+                self.config.user = user;
+                self.keys_channel_still_allowed();
+                self.reconcile_hosts(cx);
+                if let Some(id) = active_id {
+                    if matches!(change, Change::Connect) {
+                        self.reconnect_host(&id, cx);
+                    } else {
+                        self.connect_host(&id, cx);
+                    }
+                } else {
+                    self.config.active_host_id = None;
+                }
+                self.keep_settings(cx);
                 cx.invalidate();
             }
             Msg::HostSaved(host, user) => {
+                self.select_host(&host.id, cx);
                 self.config.user = user;
                 if let Some(existing) = self.config.hosts.iter_mut().find(|h| h.id == host.id || (host.is_local() && h.is_local())) {
                     *existing = host.clone();
                 } else {
                     self.config.hosts.push(host.clone());
                 }
-                self.config.active_host_id = Some(host.id.clone());
-                self.keep_settings(cx);
-                // (As Manage Hosts does: its keys off, or its address changed, from now.)
                 self.keys_channel_still_allowed();
+                self.reconcile_hosts(cx);
                 self.retry_host_sync_after_connect = true;
-                self.connect_host(&host.id, cx);
+                self.reconnect_host(&host.id, cx);
+                self.keep_settings(cx);
                 cx.invalidate();
             }
             Msg::HostDeprovisioned(host_id) => {
+                self.disconnect_host(&host_id, cx);
                 let is_local = self.config.hosts.iter().find(|h| h.id == host_id).is_some_and(HostEntry::is_local);
                 if !is_local && self.config.hosts.len() > 1 {
                     self.config.hosts.retain(|h| h.id != host_id);
-                }
-                if self.config.active_host_id.as_deref() == Some(host_id.as_str()) {
-                    self.cancel_reconnect();
-                }
-                if self.connected_host_id.as_deref() == Some(host_id.as_str()) {
-                    self.ports = Default::default();
-                    self.conn = None;
-                    self.close_fill_sheet();
-                    self.typing_through_conn();
-                    self.host_let_go(cx);
-                    self.trees.clear();
-                    self.agents.clear();
-                    self.board.clear();
-                    self.jobs.clear();
-                }
-                if self.config.active_host_id.as_deref() == Some(host_id.as_str()) && !is_local {
-                    self.config.active_host_id = self.config.hosts.first().map(|h| h.id.clone());
+                    self.reconcile_hosts(cx);
+                    if self.config.active_host_id.as_ref() == Some(&host_id) {
+                        self.connect_host(&self.config.hosts[0].id.clone(), cx);
+                    }
                 }
                 self.keep_settings(cx);
-                if !is_local && let Some(hid) = self.config.active_host_id.clone() {
-                    self.connect_host(&hid, cx);
-                }
                 self.say(olo_kit::words::tr("Host deprovisioned and restored cleanly.").into(), false, cx);
                 cx.invalidate();
             }
@@ -5650,6 +5676,7 @@ impl ArmadaApp {
                 let host_label = active_host.map(HostEntry::shown_label).unwrap_or_else(|| olo_kit::words::tr("this host").into());
                 let is_local = active_host.is_none_or(|h| h.address.trim().eq_ignore_ascii_case("local"));
                 let messenger = cx.messenger();
+                let visit = self.connect_generation;
                 ProviderLoginDialog::open_for_provider(
                     cli,
                     host_label,
@@ -5657,11 +5684,14 @@ impl ArmadaApp {
                     conn,
                     current,
                     Arc::new(move |c, status| {
-                        messenger.send(Msg::ProviderAuthUpdated(c, status));
+                        messenger.send(Msg::ProviderAuthUpdated(visit, c, status));
                     }),
                 );
             }
-            Msg::ProviderAuthUpdated(cli, status) => {
+            Msg::ProviderAuthUpdated(visit, cli, status) => {
+                if visit != self.connect_generation {
+                    return;
+                }
                 let email = status.email.clone().unwrap_or_else(|| "authenticated".into());
                 if cli == CliKind::Antigravity {
                     self.agy_auth = status.clone();
@@ -5898,8 +5928,9 @@ impl ArmadaApp {
                 };
                 let messenger = cx.messenger();
                 let imported = matches!(which, Msg::OpenVaultImportDialog);
+                let project = self.project_generation;
                 let landed = Arc::new(move |item| {
-                    messenger.send(Msg::VaultItemLanded(item, imported));
+                    messenger.send(Msg::VaultItemLanded(project, item, imported));
                 });
                 if imported {
                     VaultImportDialog::open(conn, tree_id, crate::vault_tab::VaultReach::of(&self.vault), landed);
@@ -5914,7 +5945,10 @@ impl ArmadaApp {
                 }
                 cx.invalidate();
             }
-            Msg::VaultItemLanded(item, imported) => {
+            Msg::VaultItemLanded(project, item, imported) => {
+                if project != self.project_generation {
+                    return;
+                }
                 // (One of many, maybe: each is shown as it lands; the daemon's own word on the
                 // Vault follows as a push, so nothing is asked again a time an item.)
                 if self.active_tree.as_deref() != Some(item.tree_id.as_str()) {
@@ -6075,140 +6109,8 @@ impl ArmadaApp {
                 }
                 cx.invalidate();
             }
-            // (Another connection asked for since: this one is let go.)
-            Msg::Connected(generation, _) if generation != self.connect_generation => {}
-            Msg::Connected(_, res) => {
-                self.connecting = false;
-                match res {
-                    Ok(payload) => {
-                        let payload = *payload;
-                        self.people = people::People::default();
-                        self.connected_host_id = Some(payload.host_id);
-                        // (An address of the host's own opens here where the host is this
-                        // computer, and nowhere else: `terminal_view::links`.)
-                        let here = payload.host.is_local();
-                        self.terminal.update(cx, |t, _| t.set_host_here(here));
-                        self.jobs_pane.output.update(cx, |t, _| t.set_host_here(here));
-                        self.connected_host = Some(payload.host);
-                        self.remove_alert_left_with_host(cx);
-                        // (Its snapshot has the counts; an ask of the last connection's
-                        // is no reason to wait.)
-                        self.status_asking = false;
-                        self.status_ask_again = false;
-                        // (The host's screens are asked for again, over this connection.)
-                        self.screens_pane.reconnected();
-                        self.status = Some(payload.status);
-                        self.daemon_behind = payload.daemon_behind;
-                        self.person_on_command_line = payload.conn.person_on_command_line();
-                        self.profile = Some(payload.profile);
-                        let messenger = cx.messenger();
-                        let ended = cx.messenger();
-                        let which = Arc::downgrade(&payload.conn);
-                        let from = Arc::downgrade(&payload.conn);
-                        // (Its pushes heard while it was listed, applied once the listing is,
-                        // in the host's order; each after them as it comes. The last
-                        // connection's, let go: nothing more of it reaches this window, and
-                        // what it posted before is dropped as it comes, `Msg::Heard`.)
-                        let heard = payload.hearing.take(
-                            move |push| {
-                                messenger.send(Msg::Heard(from.clone(), Box::new(push)));
-                            },
-                            move || {
-                                ended.send(Msg::PushEnded(which));
-                            },
-                        );
-                        self.presence_out = payload.hearing.take_out();
-                        self.hearing = Some(payload.hearing);
-                        self.place_said = None;
-                        self.reconnect_try = 0;
-                        self.jobs_pane.reconnected();
-                        // (A question open was of the last connection's host: confirmed, it
-                        // removed the item of the same id from this one's. So was a fill
-                        // sheet, and what it asked still out.)
-                        self.pending_confirm = None;
-                        self.close_fill_sheet();
-                        // (Its file managers' asks go through it now, and each lists again.)
-                        if let Some(host) = self.connected_host_id.clone() {
-                            crate::file_manager::connected(&host, payload.conn.clone());
-                            self.file_managers_reached(&host, cx);
-                        }
-                        self.ports = Default::default();
-                        self.conn = Some(payload.conn);
-                        if self.moved_during_dial {
-                            self.probe_connection(cx);
-                        }
-                        self.pins_pane.link += 1;
-                        self.activity.preview.retry_link_failures();
-                        self.typing_through_conn();
-                        self.connection_error = None;
-                        self.call_trouble = None;
-                        // (Nothing asked or told of the terminal shown over the last connection
-                        // holds: asked for again over this one, what it pushes meanwhile kept.
-                        // Record this connection's presence channel from `heard` before
-                        // `apply_snapshot` attaches the first agent so `PtyAttach` names it.)
-                        self.attached_agent = None;
-                        self.people.gone();
-                        if let Some(conn) = heard.iter().find_map(|p| match p {
-                            ServerPush::Present { conn } => Some(*conn),
-                            _ => None,
-                        }) {
-                            self.people.present(conn);
-                        }
-                        self.term_sync.connected_again();
-                        (self.resizing, self.resize_wanted) = (None, None);
-                        self.apply_snapshot(payload.snapshot, true, cx);
-                        if std::mem::replace(&mut self.connect_gives_keyboard, false) || !self.ever_connected {
-                            self.keyboard_on_connect(cx);
-                        }
-                        self.ever_connected = true;
-                        // (Opened on the Providers tab: what its badge counts is shown first,
-                        // unless the person chose a row already.)
-                        if self.tab == MainTab::TokenPool && self.program_list.state().single().is_none() && self.pool_account_list.state().single().is_none() {
-                            self.show_first_fault(cx);
-                        }
-                        self.pool_pane = PoolPane::default();
-                        self.skills_pane = crate::providers::SkillsPane::default();
-                        // (With the connection's own listing: `providers::Asked`.)
-                        self.probe_pool(crate::providers::Asked::WithListing, cx);
-                        // (What was pushed while the host was listed, over the listing, as each
-                        // push is: an agent's news older than the listing's is passed over, as
-                        // ever; the rest, whole states told in the host's order, ends at the
-                        // latest. Before anything is drawn.)
-                        for push in heard {
-                            self.message(Msg::Push(Box::new(push)), cx);
-                        }
-                        if std::mem::take(&mut self.retry_host_sync_after_connect)
-                            && let Some(conn) = self.conn.clone()
-                        {
-                            cx.work(
-                                move || {
-                                    let _ = conn.call(Request::HostSyncRetry);
-                                },
-                                |()| Msg::HostSyncRetried,
-                            );
-                        }
-                    }
-                    Err(_) if (self.reconnect_try > 0 || self.moved_during_dial) && !self.sign_in.needs_person() => {
-                        self.retry_connection(cx);
-                    }
-                    Err(e) => {
-                        self.cancel_reconnect();
-                        self.ports = Default::default();
-                        self.conn = None;
-                        self.close_fill_sheet();
-                        self.host_let_go(cx);
-                        self.connected_host = None;
-                        self.remove_alert_left_with_host(cx);
-                        self.terminal.update(cx, |t, _| t.set_host_here(false));
-                        self.jobs_pane.output.update(cx, |t, _| t.set_host_here(false));
-                        self.typing_through_conn();
-                        // (The connection's trouble is said where it is, "Not connected", and why.)
-                        self.call_trouble = None;
-                        self.connection_error = Some(e);
-                        cx.invalidate();
-                    }
-                }
-            }
+            Msg::Connected(id, generation, result) => self.dialed(id, generation, result, cx),
+            Msg::HostPush(..) => unreachable!(),
             Msg::KeysChannelEnded(number, again) => {
                 // (Another connection's, or one let go of: nothing to do.)
                 if number != self.keys_conn {
@@ -6231,8 +6133,10 @@ impl ArmadaApp {
                     self.open_keys_channel();
                 }
             }
-            Msg::Typing(TypingTold::Lost) => {
-                let why = match self.connection_name() {
+            Msg::Typing(TypingTold::Gone(host, ..) | TypingTold::Went(host, ..) | TypingTold::Answered(host, ..)) if host != self.host_key() => {}
+            Msg::Typing(TypingTold::Lost(host)) => {
+                let entry = self.config.hosts.iter().find(|entry| host.split_once('\n') == Some((entry.id.as_str(), entry.address.as_str())));
+                let why = match HostName::of(entry) {
                     HostName::Here => olo_kit::tr!("What you typed didn’t reach the agent on this computer.").to_owned(),
                     HostName::Named(name) => olo_kit::tr!("What you typed didn’t reach {}.", name),
                     HostName::Unknown => olo_kit::tr!("What you typed didn’t reach {}.", olo_kit::tr!("this host")),
@@ -6241,7 +6145,7 @@ impl ArmadaApp {
                 cx.invalidate();
             }
             // (The terminal shown again as it is now: the one typed in had ended.)
-            Msg::Typing(TypingTold::Gone(tree, handle)) => {
+            Msg::Typing(TypingTold::Gone(_, tree, handle)) => {
                 if self.current_agent().is_some_and(|a| a.tree_id == tree && a.handle == handle) {
                     self.say(olo_kit::words::tr("The terminal you typed in had ended, so what you typed wasn’t sent to it.").into(), true, cx);
                     self.sync_terminal_for_selected(cx);
@@ -6250,18 +6154,18 @@ impl ArmadaApp {
             }
             // (Of the terminal shown: one left for another has nothing waiting on it. A job's,
             // the Jobs view's.)
-            Msg::Typing(TypingTold::Went(tree, handle, typed)) if olo_armada_proto::job_of(&handle).is_some() => {
+            Msg::Typing(TypingTold::Went(_, tree, handle, typed)) if olo_armada_proto::job_of(&handle).is_some() => {
                 self.jobs_pane.job_typing(&tree, olo_armada_proto::job_of(&handle).unwrap_or_default(), true, typed, cx);
             }
-            Msg::Typing(TypingTold::Answered(tree, handle, typed)) if olo_armada_proto::job_of(&handle).is_some() => {
+            Msg::Typing(TypingTold::Answered(_, tree, handle, typed)) if olo_armada_proto::job_of(&handle).is_some() => {
                 self.jobs_pane.job_typing(&tree, olo_armada_proto::job_of(&handle).unwrap_or_default(), false, typed, cx);
             }
-            Msg::Typing(TypingTold::Went(tree, handle, typed)) => {
+            Msg::Typing(TypingTold::Went(_, tree, handle, typed)) => {
                 if self.current_agent().is_some_and(|a| a.tree_id == tree && a.handle == handle) {
                     self.terminal.update(cx, |t, cx| t.typing_went(typed, cx));
                 }
             }
-            Msg::Typing(TypingTold::Answered(tree, handle, typed)) => {
+            Msg::Typing(TypingTold::Answered(_, tree, handle, typed)) => {
                 if self.current_agent().is_some_and(|a| a.tree_id == tree && a.handle == handle) {
                     self.terminal.update(cx, |t, cx| t.typing_answered(typed, cx));
                 }
@@ -6290,35 +6194,22 @@ impl ArmadaApp {
                 self.jobs_pane.output.update(cx, |t, cx| t.set_look(look, cx));
                 cx.invalidate();
             }
+            #[cfg(test)]
             Msg::PushEnded(which) => {
                 if self.still_connected_by(&which) {
-                    self.ports = Default::default();
-                }
-                if self.still_connected_by(&which) && !self.connecting {
-                    self.retry_connection(cx);
-                }
-            }
-            Msg::AutoReconnect(generation) => {
-                if generation == self.connect_generation
-                    && self.retry_pending
-                    && (self.online || !self.remote_chosen())
-                    && let Some(hid) = self.config.active_host_id.clone()
-                {
-                    self.connect_again(&hid, cx);
-                }
-            }
-            Msg::NetworkChanged(online) => {
-                self.online = online;
-                if self.remote_chosen() {
-                    if self.retry_pending {
-                        self.message(Msg::AutoReconnect(self.connect_generation), cx);
-                    } else if self.connecting {
-                        self.moved_during_dial = true;
-                    } else {
-                        self.probe_connection(cx);
+                    if let Some(id) = self.connected_host_id.clone() {
+                        if let Some(n) = self.connections.generation(&id) {
+                            self.lost(&id, n, cx);
+                            return;
+                        }
+                        self.file_managers_reconnecting(&id, cx);
                     }
+                    self.connection_gone(1, None, cx);
                 }
             }
+            Msg::HostLost(id, n) => self.lost(&id, n, cx),
+            Msg::AutoReconnect(id, n) => self.retry_host(&id, n, cx),
+            Msg::NetworkChanged(online) => self.network_changed(online, cx),
             // (Of the connection now: a reply slower than a switch to another host put that
             // one's trees in this one's picker. Its ask was let go as the app connected.)
             Msg::StatusLoaded(from, _) if !self.still_connected_by(&from) => {}
@@ -6362,7 +6253,10 @@ impl ArmadaApp {
                 self.refresh_project(cx);
                 cx.invalidate();
             }
-            Msg::ActionDone(res) => {
+            Msg::ActionDone(visit, project, res) => {
+                if visit != self.connect_generation {
+                    return;
+                }
                 self.actions_out = self.actions_out.saturating_sub(1);
                 if self.actions_out == 0 {
                     if let Some(timer) = self.waiting_timer.take() {
@@ -6370,7 +6264,7 @@ impl ArmadaApp {
                     }
                     self.waiting_said = false;
                 }
-                self.message(Msg::ActionResult(res), cx);
+                self.message(Msg::ActionResult(visit, project, res), cx);
                 cx.invalidate();
             }
             // (Of the app's connection now: one let go says nothing of the host shown.)
@@ -6380,7 +6274,8 @@ impl ArmadaApp {
                     cx.invalidate();
                 }
             }
-            Msg::ActionResult(res) => match res {
+            Msg::ActionResult(visit, project, _) if visit != self.connect_generation || project != self.project_generation => {}
+            Msg::ActionResult(_, _, res) => match res {
                 // (The host's answer, said. One with nothing to say may be the app's own, after
                 // a call that failed: it says nothing of the host.)
                 Ok(text) => {
@@ -6926,6 +6821,7 @@ impl ArmadaApp {
             Msg::ArrivalsDue => self.arrivals_due(cx),
             Msg::Arrival(event) => self.arrival_event(event, cx),
             Msg::VaultPicked => self.vault_picked(cx),
+            Msg::Integrations(action) => self.integrations_action(action, cx),
             Msg::VaultSetUp => self.vault_set_up(cx),
             Msg::VaultSetUpWith(host, keys) if self.host_key() == host => self.run_vault_setup(Some(keys), cx),
             Msg::VaultSetUpWith(_, _) => {}
@@ -6949,7 +6845,10 @@ impl ArmadaApp {
                 }
             }
             Msg::VaultContext(row, at) => self.vault_context(row, at, cx),
-            Msg::JobsLoaded(tree_id, jobs, slots, locks) => {
+            Msg::JobsLoaded(visit, tree_id, jobs, slots, locks) => {
+                if visit != self.connect_generation {
+                    return;
+                }
                 self.jobs_answered(cx);
                 if self.active_tree.as_deref() == Some(tree_id.as_str()) {
                     if let Some(jobs) = jobs {
@@ -7029,7 +6928,7 @@ impl ArmadaApp {
             },
             Msg::RetryConnect => {
                 if let Some(hid) = self.config.active_host_id.clone().or_else(|| self.config.hosts.first().map(|h| h.id.clone())) {
-                    self.connect_host(&hid, cx);
+                    self.reconnect_host(&hid, cx);
                 }
             }
             Msg::ToggleStandaloneTheme(mode) => {
@@ -7089,6 +6988,18 @@ impl ArmadaApp {
     /// agents and in Manage Hosts. Held at 520 points and never shorter, a two- or three-line
     /// error ran it 5 to 19 points past the page's foot (found-6).
     fn build_disconnected_alert(&self, cx: &mut Cx<Self>, page_w: f32, page_h: f32) -> Element {
+        if self.config.active_host_id.as_deref().is_some_and(|id| self.connections.paused(id)) {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(m::SPACING))
+                .child(StringView::new("Disconnected"))
+                .child(Button::new("Connect").default(self.page_default()).on_click(cx.msg(Msg::RetryConnect)))
+                .into_element();
+        }
         let p = theme::palette();
         // (A host whose key this computer has never seen: its fingerprint, to check and trust.)
         // (Laid out for the page's own size, as the card below is: `KeyCard::fitted`.)
@@ -7522,14 +7433,14 @@ struct PtyWrite {
 #[derive(Clone)]
 enum TypingTold {
     /// What was typed in a terminal up to this number leaves for the host now.
-    Went(String, String, u64),
+    Went(String, String, String, u64),
     /// The host has taken it.
-    Answered(String, String, u64),
+    Answered(String, String, String, u64),
     /// It reached no host, and was given up.
-    Lost,
+    Lost(String),
     /// The terminal it was typed in had ended (another of its name may be there): nothing
     /// was written.
-    Gone(String, String),
+    Gone(String, String, String),
 }
 
 /// The connection the app's one writer of terminal input types through: whichever the app
@@ -7674,12 +7585,15 @@ fn pty_writer_with(through: TypingConn, writer: String, give_up_after: std::time
                         consecutive_breaks: &mut u32| {
             *pipe = None;
             *pipe_id += 1;
+            let host = in_flight.front().map(|f| &f.host).or_else(|| pending.front().map(|p| &p.host)).cloned();
             in_flight.clear();
             pending.clear();
             *last_progress = None;
             *retry_at = None;
             *consecutive_breaks = 0;
-            told(TypingTold::Lost);
+            if let Some(host) = host {
+                told(TypingTold::Lost(host));
+            }
         };
 
         let flush = |pipe: &mut Option<crate::transport::RpcPipe>,
@@ -7719,13 +7633,12 @@ fn pty_writer_with(through: TypingConn, writer: String, give_up_after: std::time
                 *srtt = conn.round_trip();
             }
 
-            let mut dropped_for_host = false;
             while pending.front().is_some_and(|item| item.host != host) {
-                pending.pop_front();
-                dropped_for_host = true;
-            }
-            if dropped_for_host {
-                told(TypingTold::Lost);
+                let dropped = pending.pop_front().unwrap();
+                while pending.front().is_some_and(|item| item.host == dropped.host) {
+                    pending.pop_front();
+                }
+                told(TypingTold::Lost(dropped.host));
             }
 
             if pending.is_empty() {
@@ -7764,7 +7677,7 @@ fn pty_writer_with(through: TypingConn, writer: String, give_up_after: std::time
 
             while let Some(item) = pending.pop_front() {
                 if item.host != host {
-                    told(TypingTold::Lost);
+                    told(TypingTold::Lost(item.host));
                     continue;
                 }
                 let Some(p) = pipe.as_ref() else {
@@ -7866,7 +7779,7 @@ fn pty_writer_with(through: TypingConn, writer: String, give_up_after: std::time
                     let (of_tree, of_handle, typed, host) = (write.tree_id.clone(), write.handle.clone(), write.typed, write.host.clone());
                     let request = Request::PtyInput { tree_id: write.tree_id, handle: write.handle, bytes: write.bytes, writer: Some(writer.clone()), seq, typed: typed > 0, pty_id: write.pty_id, keys: write.keys };
                     if typed > 0 {
-                        told(TypingTold::Went(of_tree.clone(), of_handle.clone(), typed));
+                        told(TypingTold::Went(host.clone(), of_tree.clone(), of_handle.clone(), typed));
                     }
                     pending.push_back(PendingWrite { seq, tree_id: of_tree, handle: of_handle, typed, host, request, started: Instant::now() });
                     flush(&mut pipe, &mut pipe_id, &mut srtt, &mut last_progress, &mut in_flight, &mut pending, &mut retry_at, &mut consecutive_breaks);
@@ -7903,10 +7816,10 @@ fn pty_writer_with(through: TypingConn, writer: String, give_up_after: std::time
                     }
                     if reply.ok || !matches!(reply.error_code.as_deref(), Some("daemon_unreachable" | "handing_over")) {
                         if front.typed > 0 {
-                            told(TypingTold::Answered(front.tree_id.clone(), front.handle.clone(), front.typed));
+                            told(TypingTold::Answered(front.host.clone(), front.tree_id.clone(), front.handle.clone(), front.typed));
                         }
                         if reply.error_code.as_deref() == Some("pty_gone") {
-                            told(TypingTold::Gone(front.tree_id, front.handle));
+                            told(TypingTold::Gone(front.host, front.tree_id, front.handle));
                         }
                     } else {
                         in_flight.push_front(front);
@@ -8301,8 +8214,8 @@ fn status_mark_el(mark: StatusMark, bg: Rgba) -> Element {
 pub(crate) const PAGE_INSETS: f32 = 16.0;
 
 /// The tabs' names in full, and as they are where those don't fit (`body`).
-const LONG_TABS: [&str; 7] = ["Agent", "Status", "Agent Pins", "Vault", "Providers", "Agent Screens", "Activity"];
-const SHORT_TABS: [&str; 7] = ["Agent", "Status", "Pins", "Vault", "Providers", "Screens", "Activity"];
+const LONG_TABS: [&str; 8] = ["Agent", "Status", "Agent Pins", "Vault", "MCPs & Skills", "Providers", "Agent Screens", "Activity"];
+const SHORT_TABS: [&str; 8] = ["Agent", "Status", "Pins", "Vault", "MCPs & Skills", "Providers", "Screens", "Activity"];
 
 /// The tabs' form: their long names, their short ones, or a pop-up over the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -8744,15 +8657,15 @@ fn fill_default_field(item: &VaultItemSummary) -> String {
 /// The host's state as the window shows it, of project `requested_tree` where it is shown;
 /// `asked`, of a listing asked again, the count of pushes the window had applied then.
 fn fetch_snapshot(conn: &Arc<ArmadaConn>, requested_tree: Option<String>, asked: Option<u64>) -> Result<FullSnapshot, String> {
-    fetch_snapshot_until(conn, requested_tree, asked, std::time::Instant::now() + transport::CONNECT_WAIT)
+    fetch_snapshot_until(conn, requested_tree, asked, std::time::Instant::now() + transport::CONNECT_WAIT, None)
 }
 
-fn fetch_snapshot_until(conn: &Arc<ArmadaConn>, requested_tree: Option<String>, asked: Option<u64>, deadline: std::time::Instant) -> Result<FullSnapshot, String> {
+fn fetch_snapshot_until(conn: &Arc<ArmadaConn>, requested_tree: Option<String>, asked: Option<u64>, deadline: std::time::Instant, dial: Option<&transport::SignIn>) -> Result<FullSnapshot, String> {
     // (All of it over one line to the daemon: over the SSH fallback each `call` is a
     // channel and a process on the host, and this is a dozen of them.)
     let mut link = conn.ordered();
     let mut call = |request: Request| -> Result<ResponseData, String> {
-        let reply = link.call_reply(request, transport::remaining(deadline)?.min(transport::ANSWER_WAIT))?;
+        let reply = link.ask(request, transport::remaining(deadline)?.min(transport::ANSWER_WAIT), dial)?;
         if !reply.ok {
             // HostName::trouble matches the English error and translates it for the status bar.
             return Err(reply.error.unwrap_or_else(|| olo_kit::en!("daemon error").into()));
@@ -10038,6 +9951,8 @@ mod tree_rows {
                 .iter()
                 .filter(|n| {
                     n.role == "Button"
+                        // The folded tabs' back button can sit behind the alert.
+                        && n.name.as_deref() != Some("Show Agents")
                         && n.name.as_deref() != Some(name)
                         && n.x >= alert.x
                         && n.x + n.width <= alert.x + alert.width + 0.5
@@ -10437,7 +10352,7 @@ mod tree_rows {
             app.tab = MainTab::Vault;
             app.side_pane.set_collapsed(true);
             cx.invalidate();
-            let mut whole = |names: [&'static str; 7], counted: bool| {
+            let mut whole = |names: [&'static str; 8], counted: bool| {
                 unseen_pin(app, counted);
                 TabView::new("armada-tabs", names.map(SharedString::from).to_vec(), app.tab.index()).badges(app.tab_badges().0).whole_width()
             };
@@ -10832,14 +10747,8 @@ mod tree_rows {
         for (id, field) in [("here", "Dieser Computer"), ("far", "This Computer")] {
             let (tx, rx) = mpsc::channel::<Vec<HostEntry>>();
             let tx = std::sync::Mutex::new(tx);
-            let connection = crate::host_dialog::HostsConnection {
-                active_host_id: Some(id.into()),
-                connected_host_id: None,
-                connecting: false,
-                connection_error: None,
-                containers_off: false,
-                settings_held: false,
-            };
+            let states = [(id.into(), host_dialog::HostState::Connected)].into();
+            let connection = crate::host_dialog::HostsConnection { active_host_id: Some(id.into()), connected_host_id: Some(id.into()), states, containers_off: false, settings_held: false };
             let user = LocalUserConfig { handle: "dana".into(), email: String::new(), display_name: "dana".into() };
             let dialog = crate::host_dialog::ManageHostsDialog::open(hosts.clone(), connection, user, Arc::new(move |hosts, _, _, _| {
                 let _ = tx.lock().unwrap().send(hosts);
@@ -11018,12 +10927,12 @@ mod tree_rows {
             agents_sudo_kept: false,
             containers_declined: false,
         };
-        // (A host saved and not in use: the one in use and not connected is said Unreachable.)
-        let connection = crate::host_dialog::HostsConnection { active_host_id: None, connected_host_id: None, connecting: false, connection_error: None, containers_off: false, settings_held: false };
+        let states = [(here.id.clone(), host_dialog::HostState::Disconnected)].into();
+        let connection = crate::host_dialog::HostsConnection { active_host_id: None, connected_host_id: None, states, containers_off: false, settings_held: false };
         let user = LocalUserConfig { handle: "dana".into(), email: String::new(), display_name: "Dana".into() };
         let dialog = crate::host_dialog::ManageHostsDialog::open(vec![here], connection, user, Arc::new(|_, _, _, _| {}));
         ask(&dialog, |_, _| ());
-        shows_in(&dialog, "Nicht verbunden");
+        shows_in(&dialog, "Getrennt");
         shows_in(&dialog, "local · Lokaler Unix-Socket");
         dialog.close();
         fn shows_in<V: View>(window: &WindowHandle<V>, words: &str) {
@@ -11098,8 +11007,7 @@ mod tree_rows {
         let connection = crate::host_dialog::HostsConnection {
             active_host_id: Some("here".into()),
             connected_host_id: None,
-            connecting: false,
-            connection_error: Some(failed),
+            states: std::collections::HashMap::from([("here".into(), host_dialog::HostState::Unreachable(failed))]),
             containers_off: false,
             settings_held: false,
         };
@@ -11400,7 +11308,7 @@ mod tree_rows {
             let snapshot = FullSnapshot { providers: vec![codex(id)], ..Default::default() };
             let payload =
                 ConnectedPayload { host_id: id.into(), host, conn, status: ordered_status(), daemon_behind: false, profile: Default::default(), snapshot, hearing: transport::Hearing::none() };
-            app.message(Msg::Connected(app.connect_generation, Ok(Box::new(payload))), cx);
+            app.show_connected(payload, Vec::new(), cx);
         };
         let seen = ask(&window, move |app, cx| {
             let email = |app: &ArmadaApp| app.providers.first().and_then(|p| p.direct_email.clone()).unwrap_or_default();
@@ -13389,7 +13297,7 @@ mod tree_rows {
             app.connected_host_id = Some(host.into());
             crate::file_manager::connected(host, conn.clone());
             app.conn = Some(conn);
-            app.file_managers_reached(host, cx);
+            app.file_managers_reached(host, &app.host_home(), cx);
             cx.invalidate();
         });
     }
@@ -14073,6 +13981,7 @@ mod projects_shown {
         serve(sock, move |request| {
             let listed = trees.lock().unwrap().clone();
             Ok(match request {
+                Request::ProfileGet { .. } => ResponseData::Profile(kept.lock().unwrap().clone()),
                 Request::Hello { .. } => ResponseData::Hello { status: status(projects), profile: kept.lock().unwrap().clone(), trees: listed, presence: Vec::new(), queued_notifications: Vec::new() },
                 Request::DaemonStatus => ResponseData::DaemonStatus(status(projects)),
                 Request::TreeList => ResponseData::Trees(listed),
@@ -14666,6 +14575,27 @@ mod heard_while_listed {
     /// shows to whoever attaches (on older hosts, only their logs). A `job_asking` event
     /// marks `migrate` as asking before the window hears it.
     fn host(sock: &std::path::Path, today: bool, first: Vec<ServerPush>, then: Vec<ServerPush>, again: Vec<ServerPush>) -> impl Fn(ServerPush) + use<> {
+        observed_host(sock, today, first, then, again, None)
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Hello,
+        Profile,
+        Hearing,
+        Viewing(bool),
+        Drawn(u64),
+        Closed,
+    }
+
+    fn observed_host(
+        sock: &std::path::Path,
+        today: bool,
+        first: Vec<ServerPush>,
+        then: Vec<ServerPush>,
+        again: Vec<ServerPush>,
+        watch: Option<std::sync::mpsc::Sender<Seen>>,
+    ) -> impl Fn(ServerPush) + use<> {
         let streams: Arc<Mutex<Vec<std::os::unix::net::UnixStream>>> = Arc::default();
         let asking = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let push = {
@@ -14694,10 +14624,13 @@ mod heard_while_listed {
         let listings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (streams, push, first, boards, listings, status, asking, taken_at) = (streams.clone(), served.clone(), first.clone(), boards.clone(), listings.clone(), status.clone(), asking.clone(), taken_at.clone());
+                let (streams, push, first, boards, listings, status, asking, taken_at) =
+                    (streams.clone(), served.clone(), first.clone(), boards.clone(), listings.clone(), status.clone(), asking.clone(), taken_at.clone());
+                let watch = watch.clone();
                 std::thread::spawn(move || {
                     let mut out = stream.try_clone().unwrap();
-                    for line in std::io::BufReader::new(stream).lines() {
+                    let mut lines = std::io::BufReader::new(stream).lines();
+                    while let Some(line) = lines.next() {
                         let Ok(line) = line else { return };
                         // (Its pushes come to the stream from now, as a daemon's do; today's
                         // says so first.)
@@ -14708,6 +14641,17 @@ mod heard_while_listed {
                                 let _ = out.write_all(format!("{present}\n").as_bytes());
                             }
                             streams.push(out);
+                            drop(streams);
+                            if let Some(watch) = watch {
+                                use olo_armada_proto::presence::PresenceSays;
+                                let _ = watch.send(Seen::Hearing);
+                                for line in lines.map_while(Result::ok) {
+                                    if let Ok(PresenceSays::Place { place } | PresenceSays::Viewing { place, .. }) = serde_json::from_str(&line) {
+                                        let _ = watch.send(Seen::Viewing(place.tree_id.is_some()));
+                                    }
+                                }
+                                let _ = watch.send(Seen::Closed);
+                            }
                             return;
                         }
                         let job = |id: &str, name: &str, asks: bool| -> olo_armada_proto::JobRecord {
@@ -14723,7 +14667,22 @@ mod heard_while_listed {
                         let Ok(env) = serde_json::from_str::<RpcEnvelope>(&line) else { continue };
                         let listed = || vec![project("t", "Site", 2)];
                         let data = match env.request {
+                            Request::PinDrawn { ask, .. } => {
+                                if let Some(watch) = &watch {
+                                    let _ = watch.send(Seen::Drawn(ask));
+                                }
+                                ResponseData::Ok
+                            }
+                            Request::ProfileGet { handle } => {
+                                if let Some(watch) = &watch {
+                                    let _ = watch.send(Seen::Profile);
+                                }
+                                ResponseData::Profile(UserProfile { handle, ..Default::default() })
+                            }
                             Request::Hello { .. } => {
+                                if let Some(watch) = &watch {
+                                    let _ = watch.send(Seen::Hello);
+                                }
                                 ResponseData::Hello { status: status.clone(), profile: Default::default(), trees: listed(), presence: Vec::new(), queued_notifications: Vec::new() }
                             }
                             Request::DaemonStatus => ResponseData::DaemonStatus(status.clone()),
@@ -14823,6 +14782,259 @@ mod heard_while_listed {
         false
     }
 
+    #[test]
+    fn window_history_keeps_chords_and_mouse_buttons_out_of_both_terminals() {
+        use olo_kit::NavigationDirection::{Back, Forward};
+        use olo_protocol::shortcuts::{KeyboardProfile, Platform};
+        if !crate::projects::test_host::alone_in("en", "heard_while_listed::window_history_keeps_chords_and_mouse_buttons_out_of_both_terminals") {
+            return;
+        }
+        let _lint = olo_kit::lint::Lint::new();
+        olo_kit_base::keys::set_app_id("olo.armada");
+        let dir = crate::test_dir::TestDir::new("navigation");
+        let a = dir.join("office.sock");
+        let _host = host(&a, true, vec![], vec![], vec![]);
+        let window = window_of(vec![local("Office", &a)]);
+        assert!(comes_saying(&window, "a", "as listed", || ()));
+        let (tx, typed) = std::sync::mpsc::channel();
+        ask(&window, move |app, cx| {
+            app.pty_tx = tx;
+            app.message(Msg::SelectTab(MainTab::Board.index()), cx);
+        });
+        ask(&window, |app, cx| {
+            app.jobs_pane.show_job("j1".into());
+            app.message(Msg::Board(crate::board::BoardMsg::View(crate::board::BoardView::Jobs.index())), cx);
+        });
+        assert!(comes_to_list_job(&window, "migrate", "Running"));
+        let key = |name: &str, held: bool| {
+            if !held && olo_kit_base::keys::command_key() {
+                let name = String::from(name);
+                ask(&window, move |_, cx| cx.headless_command_key(&name)).recv_timeout(WAIT).unwrap();
+                ask(&window, |_, _| ());
+                return;
+            }
+            let keystroke = olo_kit::Keystroke::parse(name).unwrap();
+            ask(&window, move |_, cx| cx.headless_key_event(olo_kit::KeyDownEvent { keystroke, is_held: held })).recv_timeout(WAIT).unwrap();
+            ask(&window, |_, _| ());
+        };
+        let side = |dir, x| {
+            for down in [true, false] {
+                ask(&window, move |_, cx| cx.headless_button(point(px(x), px(280.0)), MouseButton::Navigate(dir), down)).recv_timeout(WAIT).unwrap();
+                ask(&window, |_, _| ());
+            }
+        };
+        let place = || ask(&window, |app, _| (app.tab, app.board_pane.view));
+        let status = (MainTab::Board, crate::board::BoardView::List);
+        let jobs = (MainTab::Board, crate::board::BoardView::Jobs);
+        assert_eq!(place(), jobs);
+        for platform in [Platform::Windows, Platform::Mac, Platform::Beos] {
+            olo_kit_base::keys::set(&KeyboardProfile::builtin(platform));
+            let (back, forward) = if platform == Platform::Windows { ("alt-left", "alt-right") } else { ("ctrl-shift-[", "ctrl-shift-]") };
+            ask(&window, |app, cx| app.jobs_pane.output.focus(cx));
+            key(forward, false);
+            key(back, false);
+            key(back, true);
+            assert_eq!(place(), status);
+            key(back, false);
+            assert_eq!(place().0, MainTab::Agent, "{platform:?} back from an empty Status list");
+            ask(&window, |app, cx| app.terminal.focus(cx));
+            key(back, false);
+            key(forward, false);
+            key(forward, true);
+            assert_eq!(place(), status);
+            key(forward, false);
+            assert_eq!(place(), jobs);
+            assert_eq!(ask(&window, |app, _| app.jobs_pane.chosen.clone()).as_deref(), Some("j1"));
+        }
+        let mut remap = KeyboardProfile::builtin(Platform::Windows);
+        remap.shortcuts.insert("app.back".into(), vec!["Alt+Up".into()]);
+        olo_kit_base::keys::set(&remap);
+        key("alt-up", false);
+        assert_eq!(place(), status);
+        side(Back, 120.);
+        assert_eq!(place().0, MainTab::Agent);
+        side(Forward, 800.);
+        assert_eq!(place(), status);
+        let button = olo_kit::lint::nodes(&window).into_iter().find(|n| n.role == "Button" && n.name.as_deref().is_some_and(|n| n.starts_with("Forward"))).unwrap();
+        let at = point(px(button.x + 10.), px(button.y + 10.));
+        ask(&window, move |_, cx| cx.headless_move(at, None, Default::default())).recv_timeout(WAIT).unwrap();
+        for down in [true, false] {
+            ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, down)).recv_timeout(WAIT).unwrap();
+        }
+        ask(&window, |_, _| ());
+        assert_eq!(place(), jobs);
+        assert!(typed.try_recv().is_err(), "history input reached a terminal");
+        window.close();
+    }
+
+    #[test]
+    fn window_history_skips_deleted_pins_and_reused_handles() {
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("old-places");
+        let a = dir.join("a.sock");
+        let mut child = working("c", "child", 4);
+        child.parent_handle = Some("a".into());
+        let _host = host(&a, true, vec![ServerPush::AgentUpdated(child)], vec![], vec![]);
+        let window = window_of(vec![local("A", &a)]);
+        assert!(comes_saying(&window, "c", "child", || ()));
+        ask(&window, |app, cx| app.message(Msg::SelectTab(MainTab::Board.index()), cx));
+        ask(&window, |app, cx| app.message(Msg::ShowAgent("c".into()), cx));
+        ask(&window, |app, cx| {
+            let pin = serde_json::from_value(serde_json::json!({"tree_id":"t","name":"map","owner":"a","title":"Map","view":{},"data":{},"created_at":1,"updated_at":1,"data_updated_at":1})).unwrap();
+            app.pins_came(vec![pin], cx);
+            app.message(Msg::SelectTab(MainTab::Pins.index()), cx);
+            app.pin_reveal("map".into(), cx);
+        });
+        ask(&window, |app, cx| app.message(Msg::ShowAgent("a".into()), cx));
+        let go = |command: &'static str| ask(&window, move |app, cx| {
+            assert!(app.command(command, cx));
+            (app.tab, app.selected_agent.clone())
+        });
+        assert_eq!(go("back"), (MainTab::Pins, Some("c".into())));
+        assert_eq!(go("back"), (MainTab::Agent, Some("c".into())));
+        assert_eq!(go("forward").0, MainTab::Pins);
+        assert_eq!(go("forward").0, MainTab::Agent);
+        ask(&window, |app, cx| {
+            app.pins_came(vec![], cx);
+            app.agents.iter_mut().find(|a| a.handle == "c").unwrap().agent_id = "different".into();
+            app.settings_notice = crate::settings_notice::SettingsNotice::Asking;
+        });
+        assert_eq!(go("back").0, MainTab::Agent);
+        ask(&window, |app, _| app.settings_notice = Default::default());
+        assert_eq!(go("back").0, MainTab::Board);
+        ask(&window, |app, cx| app.message(Msg::SelectTab(MainTab::Activity.index()), cx));
+        assert_eq!(go("forward").0, MainTab::Activity);
+        window.close();
+    }
+
+    #[test]
+    fn both_hosts_stay_subscribed_across_a_round_trip() {
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("both-hosts");
+        let (a, b) = (dir.join("a.sock"), dir.join("b.sock"));
+        let (ta, ra) = std::sync::mpsc::channel();
+        let (tb, rb) = std::sync::mpsc::channel();
+        let first = observed_host(&a, true, vec![], vec![], vec![], Some(ta));
+        let second = observed_host(&b, true, vec![], vec![], vec![], Some(tb));
+        let window = window_of(vec![local("A", &a), local("B", &b)]);
+        for (events, first) in [(&ra, Seen::Hello), (&rb, Seen::Profile)] {
+            assert_eq!(events.recv_timeout(WAIT), Ok(first), "only the selected host may drain notifications");
+            assert_eq!(events.recv_timeout(WAIT), Ok(Seen::Hearing));
+        }
+        let expect = |events: &std::sync::mpsc::Receiver<Seen>, expected| loop {
+            let event = events.recv_timeout(WAIT).unwrap();
+            if event == expected {
+                break;
+            }
+            assert!(matches!(event, Seen::Viewing(_)), "unexpected {event:?} before {expected:?}");
+        };
+        expect(&ra, Seen::Viewing(true));
+        assert!(comes_saying(&window, "a", "first", || first(ServerPush::AgentUpdated(working("a", "first", 3)))));
+        let before = ask(&window, |app, cx| {
+            let before = Arc::downgrade(app.conn.as_ref().unwrap());
+            app.message(Msg::SelectHost(1), cx);
+            before
+        });
+        expect(&ra, Seen::Viewing(false));
+        assert_eq!(rb.recv_timeout(WAIT), Ok(Seen::Viewing(true)), "B must have no place before selection");
+        first(ServerPush::AgentUpdated(working("a", "background", 9)));
+        assert!(comes_saying(&window, "a", "second", || second(ServerPush::AgentUpdated(working("a", "second", 5)))));
+        assert!(ask(&window, |app, cx| app.command("back", cx)), "Go back to A without another dial");
+        expect(&rb, Seen::Viewing(false));
+        expect(&ra, Seen::Viewing(true));
+        assert!(comes_saying(&window, "a", "background", || ()));
+        ask(&window, move |app, cx| {
+            app.message(
+                Msg::Refreshed(before, Ok(Box::new(FullSnapshot { active_tree: Some("t".into()), asked_for: Some("t".into()), agents: vec![working("a", "late reply", 11)], ..Default::default() }))),
+                cx,
+            );
+        });
+        assert!(row(&window, "a").unwrap().contains("background"));
+        window.close();
+        expect(&ra, Seen::Closed);
+        expect(&rb, Seen::Closed);
+    }
+
+    #[test]
+    fn a_background_hosts_pin_goes_back_to_its_own_daemon() {
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("background-pin");
+        let (a, b) = (dir.join("a.sock"), dir.join("b.sock"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _first = host(&a, true, vec![], vec![], vec![]);
+        let second = observed_host(&b, true, vec![], vec![], vec![], Some(tx));
+        let window = window_of(vec![local("A", &a), local("B", &b)]);
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Seen::Profile));
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Seen::Hearing));
+        assert!(comes_saying(&window, "a", "as listed", || ()));
+        let original = ask(&window, |app, _| Arc::downgrade(app.conn.as_ref().unwrap()));
+        let pin = serde_json::from_value(serde_json::json!({
+            "tree_id": "t", "name": "work", "title": "Work", "owner": "a",
+            "view": { "type": "text", "text": "Ready" }, "created_at": 1, "updated_at": 1, "data_updated_at": 1
+        })).unwrap();
+        second(ServerPush::PinDraw { ask: 42, pin });
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Seen::Drawn(42)));
+        assert!(ask(&window, move |app, _| app.still_connected_by(&original)));
+        window.close();
+    }
+
+    #[test]
+    fn editing_removing_or_pausing_one_host_leaves_the_other_subscribed() {
+        use host_dialog::Change;
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("two-edits");
+        let (a, b, c) = (dir.join("a.sock"), dir.join("b.sock"), dir.join("c.sock"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let first = host(&a, true, vec![], vec![], vec![]);
+        let _second = observed_host(&b, true, vec![], vec![], vec![], Some(tx.clone()));
+        let _third = observed_host(&c, true, vec![], vec![], vec![], Some(tx));
+        let window = window_of(vec![local("A", &a), local("B", &b)]);
+        let connected = || {
+            assert_eq!(rx.recv_timeout(WAIT), Ok(Seen::Profile));
+            assert_eq!(rx.recv_timeout(WAIT), Ok(Seen::Hearing));
+        };
+        connected();
+        assert!(comes_saying(&window, "a", "first", || first(ServerPush::AgentUpdated(working("a", "first", 3)))));
+        let original = ask(&window, |app, _| Arc::downgrade(app.conn.as_ref().unwrap()));
+        let change = |hosts, active: &'static str, change| {
+            ask(&window, move |app, cx| {
+                app.message(Msg::HostsUpdated(hosts, Some(active.into()), app.config.user.clone(), change), cx);
+            })
+        };
+        change(vec![], "A", Change::Disconnect("B".into()));
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Seen::Closed));
+        ask(&window, |app, cx| app.message(Msg::NetworkChanged(true), cx));
+        change(vec![local("A", &a), local("B", &c)], "A", Change::Save);
+        connected();
+        change(vec![local("A", &a)], "A", Change::Save);
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Seen::Closed));
+        assert!(ask(&window, move |app, _| app.still_connected_by(&original)));
+        assert!(comes_saying(&window, "a", "still here", || first(ServerPush::AgentUpdated(working("a", "still here", 5)))));
+        window.close();
+    }
+
+    #[test]
+    fn closing_cancels_an_unanswered_background_status_request() {
+        use std::io::{BufRead, BufReader};
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("closing-dial");
+        let (a, b) = (dir.join("a.sock"), dir.join("b.sock"));
+        let _first = host(&a, true, vec![], vec![], vec![]);
+        let listener = std::os::unix::net::UnixListener::bind(&b).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            let mut line = String::new();
+            let _ = tx.send(stream.read_line(&mut line).unwrap());
+            let _ = tx.send(stream.read_line(&mut line).unwrap());
+        });
+        let window = window_of(vec![local("A", &a), local("B", &b)]);
+        assert!(rx.recv_timeout(WAIT).unwrap() > 0);
+        assert!(comes_saying(&window, "a", "as listed", || ()));
+        window.close();
+        assert_eq!(rx.recv_timeout(WAIT), Ok(0));
+    }
+
     /// The network hook is absent in these windows. Six dials fail while the daemon
     /// is away. Once it answers again the same window must hear fresh pushes.
     #[test]
@@ -14868,7 +15080,7 @@ mod heard_while_listed {
         ask(&window, |app, cx| {
             let old = Arc::downgrade(app.conn.as_ref().unwrap());
             app.message(Msg::PushEnded(old), cx);
-            let queued = Msg::AutoReconnect(app.connect_generation);
+            let queued = Msg::AutoReconnect("Office".into(), app.connections.generation("Office").unwrap());
             app.message(Msg::SelectHost(1), cx);
             app.message(queued, cx);
         });
@@ -15143,7 +15355,7 @@ mod heard_while_listed {
         // (Heard first, so its stream is open.)
         assert!(comes_saying(&window, "a", "heard on the host left", || left(ServerPush::AgentUpdated(working("a", "heard on the host left", 3)))));
         let left_conn = ask(&window, |app, _| Arc::downgrade(app.conn.as_ref().expect("connected")));
-        ask(&window, |app, cx| app.make_connection("next", cx));
+        ask(&window, |app, cx| app.connect_host("next", cx));
         let until = std::time::Instant::now() + WAIT;
         let switched = || ask(&window, |app, _| !app.connecting && app.connected_host_id.as_deref() == Some("next"));
         while !switched() && std::time::Instant::now() < until {
@@ -15888,8 +16100,8 @@ mod terminal_typing_and_status_tests {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             assert!(!left.is_zero(), "timed out waiting for typed={target} to be answered (last={max_acked})");
             match rx.recv_timeout(left) {
-                Ok(TypingTold::Answered(_, _, n)) => max_acked = max_acked.max(n),
-                Ok(TypingTold::Lost) => panic!("unexpected TypingTold::Lost before target={target}"),
+                Ok(TypingTold::Answered(_, _, _, n)) => max_acked = max_acked.max(n),
+                Ok(TypingTold::Lost(_)) => panic!("unexpected TypingTold::Lost before target={target}"),
                 Ok(_) => {}
                 Err(_) => panic!("timed out waiting for typed={target} to be answered (last={max_acked})"),
             }

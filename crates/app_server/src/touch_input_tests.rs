@@ -13,11 +13,18 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
     protocol::{wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch},
 };
-use wayland_protocols::ext::session_lock::v1::client::{ext_session_lock_manager_v1::ExtSessionLockManagerV1, ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ext_session_lock_v1::ExtSessionLockV1};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1, ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ext_session_lock_v1::ExtSessionLockV1,
+};
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1, zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{zwp_pointer_gesture_swipe_v1 as swipe, zwp_pointer_gestures_v1::ZwpPointerGesturesV1};
 use wayland_protocols::xdg::decoration::zv1::client::{zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols::xdg::toplevel_icon::v1::client::{xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use super::*;
 use crate::{input_thread::{Abs, Dev, Ev, Threaded, TouchAt, TouchOf, test_touch_device}, state::ClientState};
@@ -56,7 +63,8 @@ impl Rig {
         let mut listener = BufReader::new(stream);
         serde_json::to_writer(listener.get_mut(), &request).unwrap();
         listener.get_mut().write_all(b"\n").unwrap();
-        assert!(matches!(self.read_reply(&mut listener), Reply::Ok));
+        let reply = self.read_reply(&mut listener);
+        assert!(matches!(reply, Reply::Ok), "{request:?}: {reply:?}");
         listener
     }
 
@@ -111,6 +119,8 @@ struct Client {
     shm: Option<wl_shm::WlShm>,
     icons: Option<XdgToplevelIconManagerV1>,
     shell: Option<xdg_wm_base::XdgWmBase>,
+    layers: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    inhibits: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     seat: Option<wl_seat::WlSeat>,
     wants_touch: bool,
     frame: bool,
@@ -118,6 +128,12 @@ struct Client {
     decoration: Option<ZxdgToplevelDecorationV1>,
     touch: Option<wl_touch::WlTouch>,
     pointer: Option<wl_pointer::WlPointer>,
+    gestures: Option<ZwpPointerGesturesV1>,
+    swipe: Option<swipe::ZwpPointerGestureSwipeV1>,
+    /// The swipe going on (fingers, how far across) and those that ended
+    /// (fingers, how far across, whether called off).
+    swiping: Option<(u32, f64)>,
+    swipes: Vec<(u32, f64, bool)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     keys: Vec<u32>,
     modifiers: Vec<u32>,
@@ -128,6 +144,9 @@ struct Client {
     synced: usize,
     outputs: std::collections::HashMap<u32, SeenOutput>,
     xdg_outputs: Option<ZxdgOutputManagerV1>,
+    /// Draws at the size each configure asks (else always WIDTH x HEIGHT).
+    follows: bool,
+    asked: Option<(i32, i32)>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
@@ -146,8 +165,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "xdg_toplevel_icon_manager_v1" => c.icons = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => c.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => c.shell = Some(registry.bind(name, 1, qh, ())),
+                "zwlr_layer_shell_v1" => c.layers = Some(registry.bind(name, version.min(4), qh, ())),
+                "zwp_keyboard_shortcuts_inhibit_manager_v1" => c.inhibits = Some(registry.bind(name, 1, qh, ())),
                 "zxdg_decoration_manager_v1" if c.frame => c.manager = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => c.seat = Some(registry.bind(name, version.min(5), qh, ())),
+                "zwp_pointer_gestures_v1" => c.gestures = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -188,7 +210,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for Client {
                 c.touch = Some(seat.get_touch(qh, ()));
             }
             if !c.wants_touch && c.pointer.is_none() && caps.contains(wl_seat::Capability::Pointer) {
-                c.pointer = Some(seat.get_pointer(qh, ()));
+                let pointer = seat.get_pointer(qh, ());
+                c.swipe = c.gestures.as_ref().map(|g| g.get_swipe_gesture(&pointer, qh, ()));
+                c.pointer = Some(pointer);
             }
         }
     }
@@ -226,6 +250,26 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
     }
 }
 
+impl Dispatch<swipe::ZwpPointerGestureSwipeV1, ()> for Client {
+    fn event(c: &mut Self, _: &swipe::ZwpPointerGestureSwipeV1, event: swipe::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            swipe::Event::Begin { fingers, .. } => c.swiping = Some((fingers, 0.0)),
+            swipe::Event::Update { dx, .. } => {
+                if let Some((_, across)) = &mut c.swiping {
+                    *across += dx;
+                }
+            }
+            swipe::Event::End { cancelled, .. } => {
+                let (fingers, across) = c.swiping.take().expect("a swipe ended that never began");
+                c.swipes.push((fingers, across, cancelled != 0));
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(Client: ignore ZwpPointerGesturesV1);
+
 impl Dispatch<wl_callback::WlCallback, ()> for Client {
     fn event(c: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         c.synced += 1;
@@ -244,17 +288,37 @@ impl Dispatch<xdg_surface::XdgSurface, wl_surface::WlSurface> for Client {
     fn event(c: &mut Self, xdg: &xdg_surface::XdgSurface, event: xdg_surface::Event, surface: &wl_surface::WlSurface, _: &Connection, qh: &QueueHandle<Self>) {
         if let xdg_surface::Event::Configure { serial } = event {
             xdg.ack_configure(serial);
+            let (w, h) = c.asked.filter(|&(w, h)| c.follows && w > 0 && h > 0).unwrap_or((WIDTH, HEIGHT));
             let file = tempfile::tempfile().unwrap();
-            let size = WIDTH * HEIGHT * 4;
+            let size = w * h * 4;
             file.set_len(size as u64).unwrap();
             let pool = c.shm.as_ref().unwrap().create_pool(file.as_fd(), size, qh, ());
-            let buffer = pool.create_buffer(0, WIDTH, HEIGHT, WIDTH * 4, wl_shm::Format::Xrgb8888, qh, ());
+            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, qh, ());
             surface.attach(Some(&buffer), 0, 0);
             surface.commit();
         }
     }
 }
 
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, wl_surface::WlSurface> for Client {
+    fn event(c: &mut Self, layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, event: zwlr_layer_surface_v1::Event, surface: &wl_surface::WlSurface, _: &Connection, qh: &QueueHandle<Self>) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, width, height } = event {
+            layer.ack_configure(serial);
+            let (w, h) = if width > 0 && height > 0 { (width as i32, height as i32) } else { (WIDTH, HEIGHT) };
+            let file = tempfile::tempfile().unwrap();
+            let size = w * h * 4;
+            file.set_len(size as u64).unwrap();
+            let pool = c.shm.as_ref().unwrap().create_pool(file.as_fd(), size, qh, ());
+            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, qh, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+        }
+    }
+}
+
+delegate_noop!(Client: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitorV1);
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
 delegate_noop!(Client: ignore ExtSessionLockV1);
@@ -270,13 +334,15 @@ delegate_noop!(Client: ignore wl_surface::WlSurface);
 
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
     fn event(c: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let xdg_toplevel::Event::Close = event {
-            c.closes += 1;
+        match event {
+            xdg_toplevel::Event::Close => c.closes += 1,
+            xdg_toplevel::Event::Configure { width, height, .. } => c.asked = Some((width, height)),
+            _ => {}
         }
     }
 }
 
-pub(super) struct Window {
+pub(crate) struct Window {
     connection: Connection,
     queue: EventQueue<Client>,
     client: Client,
@@ -286,11 +352,11 @@ pub(super) struct Window {
 }
 
 impl Window {
-    fn on_panel(rig: &mut Rig, n: i32, wants_touch: bool) -> Self {
+    pub(super) fn on_panel(rig: &mut Rig, n: i32, wants_touch: bool) -> Self {
         Self::open(rig, n, wants_touch, false)
     }
 
-    pub(super) fn framed(rig: &mut Rig, n: i32) -> Self {
+    pub(crate) fn framed(rig: &mut Rig, n: i32) -> Self {
         Self::open(rig, n, false, true)
     }
 
@@ -360,9 +426,17 @@ impl Window {
         std::mem::take(&mut self.client.received)
     }
 
-    pub(super) fn title(&mut self, rig: &mut Rig, title: &str) {
+    pub(crate) fn title(&mut self, rig: &mut Rig, title: &str) {
         self._toplevel.set_title(title.into());
         self._surface.commit();
+        self.sync(rig);
+    }
+
+    /// From now on it draws at the size Olo asks, as a real app does.
+    pub(super) fn follow_sizes(&mut self, rig: &mut Rig) {
+        self.client.follows = true;
+        // (Its configure answered, then the buffer it drew taken in.)
+        self.sync(rig);
         self.sync(rig);
     }
 
@@ -377,11 +451,27 @@ impl Window {
         self.client.closes
     }
 
-    pub(super) fn accept_close(&mut self, rig: &mut Rig) {
+    /// The window says it is now `app_id`'s.
+    pub(crate) fn app_id(&mut self, rig: &mut Rig, app_id: &str) {
+        self._toplevel.set_app_id(app_id.into());
+        self._surface.commit();
+        self.sync(rig);
+    }
+
+    pub(crate) fn accept_close(&mut self, rig: &mut Rig) {
         self.client.decoration.take().unwrap().destroy();
         self._toplevel.destroy();
         self._xdg.destroy();
         self.sync(rig);
+    }
+
+    /// It asks for every key, shortcuts too, as a remote desktop's viewer
+    /// does (Olo grants it at once).
+    pub(crate) fn inhibit_shortcuts(&mut self, rig: &mut Rig) -> ZwpKeyboardShortcutsInhibitorV1 {
+        let qh = self.queue.handle();
+        let inhibitor = self.client.inhibits.as_ref().expect("the server's shortcuts inhibitor").inhibit_shortcuts(&self._surface, self.client.seat.as_ref().unwrap(), &qh, ());
+        self.sync(rig);
+        inhibitor
     }
 
     pub(super) fn take_keys(&mut self, rig: &mut Rig) -> Vec<u32> {
@@ -395,9 +485,58 @@ impl Window {
         std::mem::take(&mut self.client.modifiers)
     }
 
+    /// The swipes that reached it and ended: fingers, how far across,
+    /// and whether called off.
+    pub(super) fn take_swipes(&mut self, rig: &mut Rig) -> Vec<(u32, f64, bool)> {
+        self.sync(rig);
+        std::mem::take(&mut self.client.swipes)
+    }
+
     pub(super) fn take_buttons(&mut self, rig: &mut Rig) -> Vec<wl_pointer::ButtonState> {
         self.sync(rig);
         std::mem::take(&mut self.client.buttons)
+    }
+}
+
+/// Whether a layer surface named `namespace` shows on a display.
+pub(crate) fn layer_shows(rig: &Rig, namespace: &str) -> bool {
+    rig.state.space.outputs().any(|o| layer_map_for_output(o).layers().any(|l| l.namespace() == namespace))
+}
+
+/// A layer surface over every window that takes every key, as the login
+/// screen's, the palette's and the emoji picker's do (an Overlay layer,
+/// the keyboard its own).
+pub(crate) struct KeyboardLayer {
+    _connection: Connection,
+    _queue: EventQueue<Client>,
+    _client: Client,
+    _surface: wl_surface::WlSurface,
+    _layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+}
+
+impl KeyboardLayer {
+    /// Shown once it returns.
+    pub(crate) fn open(rig: &mut Rig, namespace: &str) -> Self {
+        let (server, peer) = UnixStream::pair().unwrap();
+        rig.state.display_handle.insert_client(server, std::sync::Arc::new(ClientState::default())).unwrap();
+        let connection = Connection::from_socket(peer).unwrap();
+        let mut queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = connection.display().get_registry(&qh, ());
+        Window::roundtrip(rig, &connection, &mut queue, &mut client);
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let layer = client.layers.as_ref().expect("the server's layer shell").get_layer_surface(&surface, None, zwlr_layer_shell_v1::Layer::Overlay, namespace.into(), &qh, surface.clone());
+        use zwlr_layer_surface_v1::Anchor;
+        layer.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+        layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
+        surface.commit();
+        let deadline = Instant::now() + HANG_GUARD;
+        while !layer_shows(rig, namespace) {
+            Window::roundtrip(rig, &connection, &mut queue, &mut client);
+            assert!(Instant::now() < deadline, "hit the hang guard waiting for the layer to show");
+        }
+        Self { _connection: connection, _queue: queue, _client: client, _surface: surface, _layer: layer }
     }
 }
 
@@ -432,6 +571,59 @@ fn lock_cycle(rig: &mut Rig, start: impl FnOnce(&mut Rig), locked: impl FnOnce(&
     Window::roundtrip(rig, &connection, &mut queue, &mut client);
     assert!(!rig.state.lock.locked());
     assert!(rig.state.overview.is_none() && !rig.state.hints.active(), "an overlay survived unlock");
+}
+
+/// Locked, with a lock window on every display, as olo-lock covers them:
+/// the keyboard goes to the one on the first display that can be seen,
+/// where the password box is. The built-in panel turned down to dark
+/// passes it to the next, and brightened takes it back (typing went to
+/// the dark panel while the box was on the monitor: found on a laptop
+/// with a monitor, 2026-12-14).
+#[test]
+fn the_keyboard_goes_to_the_lock_on_a_display_that_can_be_seen() {
+    isolated("input_handler::touch_input_tests::the_keyboard_goes_to_the_lock_on_a_display_that_can_be_seen", || {
+        let mut rig = Rig::start();
+        rig.state.displays_changed();
+        rig.attach("DP-1");
+        let (server, peer) = UnixStream::pair().unwrap();
+        let locker = rig.state.display_handle.insert_client(server, std::sync::Arc::new(ClientState::default())).unwrap();
+        rig.state.lock.use_test_locker(locker.id());
+        let connection = Connection::from_socket(peer).unwrap();
+        let mut queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client { frame: true, ..Client::default() };
+        let _registry = connection.display().get_registry(&qh, ());
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        let lock = client.locker.as_ref().unwrap().lock(&qh, ());
+        let outputs: Vec<_> = client.outputs.values().map(|o| o.wl.clone()).collect();
+        let covers: Vec<_> = outputs
+            .iter()
+            .map(|wl| {
+                let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+                let role = lock.get_lock_surface(&surface, wl, &qh, ());
+                (surface, role)
+            })
+            .collect();
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        assert!(rig.state.lock.locked());
+        // Which display's lock window has the keyboard.
+        let typed_on = |rig: &Rig| {
+            let focus = rig.state.seat.get_keyboard().unwrap().current_focus();
+            let Some(crate::focus::KeyboardFocusTarget::Surface(s)) = focus else { return None };
+            rig.state.space.outputs().find(|o| rig.state.lock.surface_for(o) == Some(&s)).map(|o| o.name())
+        };
+        assert_eq!(typed_on(&rig).as_deref(), Some("DSI-1"));
+        rig.state.set_brightness(0.0);
+        let now = typed_on(&rig);
+        assert!(now.is_some() && now.as_deref() != Some("DSI-1"), "the dark panel kept the keyboard: {now:?}");
+        rig.state.set_brightness(0.6);
+        assert_eq!(typed_on(&rig).as_deref(), Some("DSI-1"));
+        drop(covers);
+        lock.unlock_and_destroy();
+        Window::roundtrip(&mut rig, &connection, &mut queue, &mut client);
+        assert!(!rig.state.lock.locked());
+    });
 }
 
 fn lock_by_shortcut(rig: &mut Rig, key: u32) {

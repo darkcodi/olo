@@ -1,6 +1,6 @@
-use crate::touch_screens::{Contact, Route, Source};
 #[cfg(feature = "udev")]
 use crate::touch_screens::TouchDevice;
+use crate::touch_screens::{Contact, Route, Source};
 
 use std::{convert::TryInto, process::Command, sync::atomic::Ordering};
 
@@ -20,9 +20,7 @@ use smithay::{
     input::{
         keyboard::{FilterResult, KeyboardSource, Keysym, ModifiersState, keysyms as xkb},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
-        pointer::{
-            GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
-        },
+        pointer::{GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent},
         tablet::{TabletDescriptor, TabletSeatTrait},
         touch::{DownEvent, UpEvent},
     },
@@ -136,6 +134,36 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             return KeyAction::None;
         }
+        // An ASUS laptop's own keyboard: its display and ASUS keys
+        // (asus_keys.rs).
+        let pressed = evt.state() == KeyState::Pressed;
+        let swap = &self.settings.keyboard.swap_alt_super;
+        let key = match self.asus_rows.route(|| evt.device().id(), key, pressed, Event::time(&evt).micros(), self.settings.keyboard.asus_display_key(), |key| as_swapped(swap, || evt.device().name(), key)) {
+            crate::asus_keys::Route::Pass => key,
+            crate::asus_keys::Route::Modifier(sent) => sent,
+            crate::asus_keys::Route::Swallow => return KeyAction::None,
+            crate::asus_keys::Route::Display { release } => {
+                // (The firmware's Super is let go now, not a tap: no
+                // palette; its own release later is taken. Let go as it
+                // was passed on: Alt, where this keyboard's Alt and Super
+                // change places; not at all where another keyboard holds
+                // it too. Nothing opens over the lock screen.)
+                self.keymap.command_used();
+                if let Some(release) = release {
+                    let _ = self.physical_key(release, false, Event::time(&evt));
+                }
+                if !self.lock.locked() {
+                    self.spawn_program("olo-preferences", &["display"]);
+                }
+                return KeyAction::None;
+            }
+            crate::asus_keys::Route::Control => {
+                if !self.lock.locked() {
+                    self.spawn_program("olo-preferences", &["power"]);
+                }
+                return KeyAction::None;
+            }
+        };
         // A keyboard with Apple's row (a Magic Keyboard, a MacBook's own):
         // its top row (F-keys first, if chosen for it), its Do Not
         // Disturb key, its Globe key alone (apple_keys.rs).
@@ -166,11 +194,6 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         } else {
             key
         };
-        // A keyboard whose Alt and Super change places (its own setting:
-        // a PC keyboard's, not an Apple one's on the same computer).
-        let swap = &self.settings.keyboard.swap_alt_super;
-        let key = if !swap.is_empty() && matches!(key, 56 | 100 | 125 | 126) && swap.contains(&evt.device().name()) { crate::keymap::swap_alt_super(key) } else { key };
-        let pressed = evt.state() == KeyState::Pressed;
         self.physical_key(key, pressed, Event::time(&evt))
     }
 
@@ -276,6 +299,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return KeyAction::None;
         }
         let mut opts = crate::keymap::Options::from(&self.settings.keyboard);
+        opts.commands = !self.commands.is_empty() && self.commands_live();
         let focused = self.focused_window();
         opts.frame_tabs = self.bundles.active() && (focused.as_ref().is_some_and(|w| w.has_bundle()) || self.focused_bundle().is_some());
         // A key for the window with the keyboard (typed, or a shortcut):
@@ -317,6 +341,55 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
         }
         action
+    }
+
+    /// Whether the person's command shortcuts may start now. They don't
+    /// at the lock screen, at the login screen (`desktop::greeter_session`)
+    /// or in Rescue. They don't while the keyboard is with a layer (the
+    /// Palette, a menu of Deskbar's), a menu or a window that inhibits
+    /// shortcuts, and then their keys reach whoever has it.
+    pub(crate) fn commands_live(&self) -> bool {
+        self.keyboard_free_for(None)
+    }
+
+    /// Whether the keyboard is free for a key of app_server's own to start
+    /// something, as for command shortcuts (`commands_live`). The layer
+    /// named `own` (the Palette's, `"palette"`) may have it: the key is
+    /// its own, and puts it away.
+    pub(crate) fn keyboard_free_for(&self, own: Option<&str>) -> bool {
+        if self.rescue.is_some() || self.lock.locked() || crate::desktop::greeter_session() {
+            return false;
+        }
+        let is_own = |surface: &crate::focus::WlSurface| {
+            own.is_some_and(|own| self.space.outputs().any(|o| layer_map_for_output(o).layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).is_some_and(|l| l.namespace() == own)))
+        };
+        let exclusive = self.layer_shell_state.layer_surfaces().any(|layer| {
+            layer.with_cached_state(|data| data.keyboard_interactivity == KeyboardInteractivity::Exclusive && matches!(data.layer, WlrLayer::Top | WlrLayer::Overlay)) && !is_own(layer.wl_surface())
+        });
+        if exclusive {
+            return false;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else { return true };
+        // (A menu open holds the keyboard: `PopupKeyboardGrab`.)
+        if keyboard.is_grabbed() {
+            return false;
+        }
+        match keyboard.current_focus() {
+            Some(crate::focus::KeyboardFocusTarget::LayerSurface(l)) if own.is_some_and(|own| l.namespace() == own) => true,
+            focus => self.keyboard_free_for_commands(focus.as_ref()),
+        }
+    }
+
+    /// Whether the keyboard with `focus` is free for command shortcuts:
+    /// nobody's, a window's (one that doesn't inhibit shortcuts) or a
+    /// frame's, never a menu's, a layer's or the lock screen's.
+    pub(crate) fn keyboard_free_for_commands(&self, focus: Option<&crate::focus::KeyboardFocusTarget>) -> bool {
+        use crate::focus::KeyboardFocusTarget as K;
+        match focus {
+            None | Some(K::Bundle(_)) => true,
+            Some(K::Popup(_) | K::LayerSurface(_) | K::Surface(_)) => false,
+            Some(K::Window(w)) => !w.wl_surface().and_then(|s| self.seat.keyboard_shortcuts_inhibitor_for_surface(&s)).is_some_and(|i| i.is_active()),
+        }
     }
 
     /// Escape, with something dragged: a drag-and-drop ends with nothing
@@ -428,6 +501,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             self.arranging(focused.as_ref().and_then(|w| self.window_output(w)));
         }
         match shortcut {
+            S::Command(n) => {
+                if let Some(c) = self.commands.get(usize::from(n)) {
+                    self.spawn_command(&c.name, &c.command);
+                }
+            }
             // Resident: a second start hands --toggle to the running one.
             S::Palette => self.spawn_program("olo-palette", &["--toggle"]),
             S::EmojiPicker => self.spawn_program("olo-emoji-picker", &["--toggle"]),
@@ -441,6 +519,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             S::Lock => self.lock_screen(),
             S::Overview => self.toggle_overview(),
+            S::AppOverview => self.toggle_app_overview(focused),
             // From the palette or an agent, with no keys to hold: a quick
             // press and release, to the app (or window) before.
             S::SwitchApps | S::SwitchAppsHere | S::SwitchWindows => {
@@ -951,6 +1030,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             self.chord_let_go();
         }
         let serial = SCOUNTER.next_serial();
+        // (A workspace sliding or the Overview held by a swipe goes back as
+        // it was: the press is the person's next move.)
+        if state == wl_pointer::ButtonState::Pressed {
+            self.swipe_gives_way();
+        }
 
         if self.overview_button(button, state == wl_pointer::ButtonState::Pressed) || self.twitch_button(button, state == wl_pointer::ButtonState::Pressed) {
             return;
@@ -979,22 +1063,30 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
+    /// A swipe switches workspaces or opens the Overview where it is
+    /// one app_server keeps (`swipe.rs`), else reaches the window under
+    /// the pointer.
     fn on_gesture_swipe_begin<B: InputBackend>(&mut self, evt: B::GestureSwipeBeginEvent) {
-        self.stop_glide();
-        let serial = SCOUNTER.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_swipe_begin(self, &GestureSwipeBeginEvent { serial, time: evt.time(), fingers: evt.fingers() });
+        // (The touchpad's own: an agent's connection that began the swipe
+        // before it no longer calls this one off as it ends, as another
+        // connection's begin takes it from it: `ipc::owners_after`.)
+        for (_, held) in &mut self.ipc.owned_input {
+            held.retain(|h| *h != crate::ipc::HeldInput::Swipe);
+        }
+        self.swipe_begin(evt.fingers(), evt.time(), crate::swipe::Hand::Touchpad);
     }
 
     fn on_gesture_swipe_update<B: InputBackend>(&mut self, evt: B::GestureSwipeUpdateEvent) {
-        let pointer = self.pointer.clone();
-        pointer.gesture_swipe_update(self, &GestureSwipeUpdateEvent { time: evt.time(), delta: evt.delta() });
+        let delta = evt.delta();
+        self.swipe_update(delta.x, delta.y, evt.time(), crate::swipe::Hand::Touchpad);
     }
 
+    /// libinput calls a swipe off when its count of fingers changes for
+    /// more than 100 ms: fingers lifting one by one, or one put down or
+    /// lifted for a swipe of another count. app_server's own lands as on
+    /// a lift; a window's stays called off (`swipe.rs` says why).
     fn on_gesture_swipe_end<B: InputBackend>(&mut self, evt: B::GestureSwipeEndEvent) {
-        let serial = SCOUNTER.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_swipe_end(self, &GestureSwipeEndEvent { serial, time: evt.time(), cancelled: evt.cancelled() });
+        self.swipe_end(evt.cancelled(), evt.time(), crate::swipe::Hand::Touchpad);
     }
 
     /// A pinch reaches the window under the pointer only with
@@ -1068,10 +1160,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // https://gitlab.freedesktop.org/wayland/wayland/-/issues/294
         if !self.pointer.is_grabbed() && (!keyboard.is_grabbed() || input_method.keyboard_grabbed()) && !touch.map(|touch| touch.is_grabbed()).unwrap_or(false) {
             let output = self.space.output_under(location).next().cloned();
+            // (Sliding to the workspace beside, or settling after: its
+            // windows aren't where they're drawn, so a press there raises
+            // and focuses none, as `surface_under` gives them none.)
+            let sliding = output.as_ref().is_some_and(crate::swipe::slides);
             if let Some(output) = output.as_ref() {
                 let output_geo = self.space.output_geometry(output).unwrap();
                 // (Not a window in front of it, which the windows below take.)
-                if let Some(window) = crate::shell::shown_fullscreen(&self.space, output)
+                if !sliding
+                    && let Some(window) = crate::shell::shown_fullscreen(&self.space, output)
                     && !self.in_front_of_fullscreen_under(output, &window, location)
                     && let Some((_, _)) = window.surface_under(location - output_geo.loc.to_f64(), WindowSurfaceType::ALL)
                 {
@@ -1115,6 +1212,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 if let Some(layer) = front(WlrLayer::Top, WindowSurfaceType::ALL - WindowSurfaceType::POPUP) {
                     return take(self, layer);
                 }
+            }
+            if sliding {
+                return;
             }
 
             if let Some((window, at)) = self.window_under(location).map(|(w, p)| (w.clone(), p)) {
@@ -1233,9 +1333,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             })
         };
 
-        // The overview out: only what is over it (Deskbar) takes the
-        // pointer; windows and the desktop under it don't.
-        if self.overview.as_ref().is_some_and(|o| !o.leaving()) {
+        // The overview out, or the display sliding to the workspace beside
+        // under a swipe's fingers or settling after (its windows aren't
+        // where they're drawn: `swipe.rs`): only what is over them
+        // (Deskbar) takes the pointer; windows and the desktop under it
+        // don't.
+        if self.overview.as_ref().is_some_and(|o| !o.leaving()) || crate::swipe::slides(output) {
             return layer_under(WlrLayer::Overlay).or(menu).or_else(|| layer_under(WlrLayer::Top));
         }
         let mut under = None;
@@ -1543,6 +1646,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if self.touch_screens.contact(source, raw).is_some() {
             return;
         }
+        // (As a press does: `pointer_button`.)
+        self.swipe_gives_way();
         let Some(touch_slot) = self.touch_screens.free_slot() else { return };
         let slot = i32::from(touch_slot);
         self.touch_hides_pointer = true;
@@ -1575,8 +1680,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             self.touch_screens.begin(source, raw, touch_slot, output, Route::Pointer);
             self.touch_pointer = Some(TouchPointer {
-                source, slot, down_at: touch_location, at: touch_location, pressed: false,
-                scroll: None, lifting: false, started: [touch_location; 2], two: TwoFingers::Undecided,
+                source,
+                slot,
+                down_at: touch_location,
+                at: touch_location,
+                pressed: false,
+                scroll: None,
+                lifting: false,
+                started: [touch_location; 2],
+                two: TwoFingers::Undecided,
             });
             self.touch_pointer_to(touch_location, time);
             return;
@@ -1830,6 +1942,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         {
             info!(name = device.name(), "a keyboard with Apple's top row: its Do Not Disturb key is Olo's");
         }
+        if device.has_capability(DeviceCapability::Keyboard)
+            && let Some((_, vendor)) = device.usb_id()
+            && self.asus_rows.add(device.id(), &device.name(), vendor)
+        {
+            info!(name = device.name(), "an ASUS laptop's keyboard: its display and ASUS keys are Olo's");
+        }
         let dh = &self.display_handle;
         if device.has_capability(DeviceCapability::TabletTool) {
             self.seat.tablet_seat().add_wp_tablet(dh, &TabletDescriptor::from(&device));
@@ -1838,6 +1956,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
     fn on_device_removed<B: InputBackend>(&mut self, device: B::Device) {
         self.apple_rows.remove(|| device.id());
+        for sent in self.asus_rows.remove(|| device.id()) {
+            self.keymap.command_used();
+            let _ = self.physical_key(sent, false, InputTime::now());
+        }
         if device.has_capability(DeviceCapability::TabletTool) {
             let tablet_seat = self.seat.tablet_seat();
 
@@ -2075,6 +2197,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// it names, a window to move or put a finger down by, is gone): not
     /// kept as made (`ipc::PutDown`).
     pub fn synthetic_input(&mut self, event: olo_protocol::SyntheticEvent) -> bool {
+        self.synthetic_input_by(event, crate::swipe::Hand::Anyone)
+    }
+
+    /// [`Self::synthetic_input`] by `hand`: a swipe it begins is its own,
+    /// which another hand's moves and lift leave alone (`swipe::Hand`).
+    pub fn synthetic_input_by(&mut self, event: olo_protocol::SyntheticEvent, hand: crate::swipe::Hand) -> bool {
         use olo_protocol::SyntheticEvent as S;
         // (A sensor's reading, not input: nothing wakes for it.)
         if let S::Presence { present, attentive } = event {
@@ -2092,13 +2220,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             S::Button { pressed: true, .. } | S::ButtonOn { pressed: true, .. } | S::Touch { phase: olo_protocol::TouchPhase::Down, .. } => Some(crate::input_counts::Input::Click),
             S::Key { pressed: true, .. } | S::Keysym { pressed: true, .. } => Some(crate::input_counts::Input::Key),
             S::Scroll { .. } | S::Wheel { .. } => Some(crate::input_counts::Input::Scroll),
-            S::Swipe { .. } => Some(crate::input_counts::Input::Gesture),
+            S::Swipe { .. } | S::SwipeBegin { .. } => Some(crate::input_counts::Input::Gesture),
             _ => None,
         };
         if let Some(what) = counted {
             self.input_counts.note(what, std::time::Instant::now());
         }
-        self.synthetic_input_inner(event);
+        if matches!(event, S::Swipe { .. } | S::SwipeBegin { .. } | S::SwipeMove { .. } | S::SwipeEnd { .. }) {
+            self.power_activity();
+            self.synthetic_swipe(event, hand);
+        } else {
+            self.synthetic_input_inner(event);
+        }
         if pointing {
             self.wake_under_pointer(before);
         } else {
@@ -2129,12 +2262,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // (Where the pointer is over `window`: `Request::Synthetic`
             // looked before it came here.)
             S::ButtonOn { button, pressed, .. } => self.synthetic_input_inner(S::Button { button, pressed }),
-            // A whole swipe, as a touchpad's would come.
-            S::Swipe { fingers, dx, dy } => {
-                pointer.gesture_swipe_begin(self, &GestureSwipeBeginEvent { serial, time, fingers });
-                pointer.gesture_swipe_update(self, &GestureSwipeUpdateEvent { time, delta: (dx, dy).into() });
-                pointer.gesture_swipe_end(self, &GestureSwipeEndEvent { serial: SCOUNTER.next_serial(), time, cancelled: false });
-            }
+            // (Taken in `synthetic_input_by`, with whose they are:
+            // `swipe::synthetic_swipe`.)
+            S::Swipe { .. } | S::SwipeBegin { .. } | S::SwipeMove { .. } | S::SwipeEnd { .. } => {}
             S::Keysym { keysym, pressed } => {
                 let _ = (serial, time, pointer);
                 self.keysym_input(keysym, pressed);
@@ -2807,6 +2937,14 @@ enum KeyAction {
     None,
 }
 
+/// `key` from a keyboard (`name`, asked only when it could matter) as Olo
+/// takes it: Alt for Super and Super for Alt where that keyboard's change
+/// places (`KeyboardSettings::swap_alt_super`: a PC keyboard's, not an
+/// Apple one's on the same computer).
+fn as_swapped(swap: &[String], name: impl FnOnce() -> String, key: u32) -> u32 {
+    if !swap.is_empty() && matches!(key, 56 | 100 | 125 | 126) && swap.contains(&name()) { crate::keymap::swap_alt_super(key) } else { key }
+}
+
 fn process_keyboard_shortcut(modifiers: ModifiersState, keysym: Keysym) -> Option<KeyAction> {
     // The ⌘ chords live in `keymap`; Super never reaches here as a command
     // key, so these are only the emergency exits.
@@ -2951,12 +3089,28 @@ mod deliverable_tests {
 
 #[cfg(all(test, feature = "udev"))]
 #[path = "touch_input_tests.rs"]
-mod touch_input_tests;
+pub(crate) mod touch_input_tests;
 
 #[cfg(all(test, feature = "udev"))]
 #[path = "bundle_input_tests.rs"]
 mod bundle_input_tests;
 
 #[cfg(all(test, feature = "udev"))]
+#[path = "command_input_tests.rs"]
+mod command_input_tests;
+
+#[cfg(all(test, feature = "udev"))]
+#[path = "swipe_input_tests.rs"]
+mod swipe_input_tests;
+
+#[cfg(all(test, feature = "udev"))]
 #[path = "sight_tests.rs"]
 mod sight_tests;
+
+#[cfg(all(test, feature = "udev"))]
+#[path = "twitch_input_tests.rs"]
+mod twitch_input_tests;
+
+#[cfg(all(test, feature = "udev"))]
+#[path = "program_key_tests.rs"]
+mod program_key_tests;

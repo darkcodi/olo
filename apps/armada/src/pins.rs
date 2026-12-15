@@ -145,6 +145,8 @@ pub struct PinsPane {
     pub(crate) marks: HashMap<String, bool>,
     /// A pin to bring into view once the tab is next laid out (a note about it pressed).
     pub(crate) reveal: Option<String>,
+    anchor_top: Option<Pixels>,
+    restore_offset: Option<f32>,
     /// How many times a pin was asked to be brought into view: the key of its holder while
     /// it waits, new at each, so it is a node of its own, laid out anew (one matched to the
     /// box's own node by its place hadn't moved, and never said where it was).
@@ -1035,8 +1037,21 @@ impl ArmadaApp {
         self.pins_pane.marks.clear();
     }
 
+    /// The top of the selected pin relative to the visible part of the tab.
+    pub(super) fn pin_offset(&self) -> Option<f32> {
+        self.pins_pane.anchor_top.map(|top| f32::from(top + self.pins_pane.scroll.offset().y))
+    }
+
+    pub(super) fn restore_pin(&mut self, name: String, offset: Option<f32>, cx: &mut Cx<Self>) {
+        self.pin_reveal(name, cx);
+        self.pins_pane.restore_offset = offset;
+    }
+
     /// Pin `name` brought into view on the Pins tab, once it is next laid out.
     pub(crate) fn pin_reveal(&mut self, name: String, cx: &mut Cx<Self>) {
+        self.pins_pane.anchor_top = None;
+        self.pins_pane.restore_offset = None;
+        self.navigation.mark_pin(self.pins.iter().find(|p| p.name == name));
         self.pins_pane.reveal = Some(name);
         self.pins_pane.reveals += 1;
         cx.invalidate();
@@ -1053,7 +1068,12 @@ impl ArmadaApp {
         // (Its place in what scrolls: where it is less where the scroller is and how far it
         // is scrolled.)
         let top = b.origin.y - scroll.bounds().origin.y - scroll.offset().y;
-        scroll.reveal_in_middle(cx, top, top + b.size.height);
+        self.pins_pane.anchor_top = Some(top);
+        if let Some(y) = self.pins_pane.restore_offset.take() {
+            scroll.set_offset_once_laid_out(cx, olo_kit::point(px(0.), px(y) - top));
+        } else {
+            scroll.reveal_in_middle(cx, top, top + b.size.height);
+        }
     }
 
     pub(crate) fn build_pins_tab(&mut self, cx: &mut Cx<Self>, avail_w: f32, avail_h: f32) -> Element {
@@ -2957,7 +2977,7 @@ mod tests {
         let mut pins = vec![decisions(1)];
         pins.extend(titles.iter().map(|t| pin(&t.to_lowercase(), t, false, text(t), Value::Null, 1)));
         let mut seen = std::collections::BTreeSet::new();
-        for width in [560.0f32, 780.0, 1100.0, 1600.0] {
+        for width in [560.0f32, 640.0, 780.0, 1100.0, 1600.0] {
             let shown = pins.clone();
             let window = olo_kit::open_window(WindowOptions::new("Olo Agent Armada", width, 800.0), move |cx| on_pins(shown.clone(), None, cx));
             let nodes = until_nodes(&window, "the pins", |nodes| ["Decisions"].iter().chain(&titles).all(|t| named(nodes, "Group", t).len() == 1));

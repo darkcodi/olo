@@ -43,12 +43,24 @@ struct Program {
     generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<managed::Publication>,
     parked: Vec<String>,
 }
 
 impl Program {
+    fn proxy_ready(&self, provider: Provider, saved: &store::Saved) -> bool {
+        !self.parked.iter().any(|id| saved.credentials.contains_key(id))
+            && saved.accounts.iter().any(|a| a.provider == provider && a.enabled
+                && saved.credentials.get(&a.id).is_some_and(|c| !c.access.is_empty()))
+    }
+
+    fn switching(&self) -> bool {
+        self.selection.as_ref().is_some_and(|state| !state.ready())
+    }
+
     fn initial(p: Provider) -> Self {
-        Self { mode: if p.is_served() { Mode::TokenPool } else { Mode::Direct }, generation: 0, pending: None, parked: Vec::new() }
+        Self { mode: if p.is_served() { Mode::TokenPool } else { Mode::Direct }, generation: 0, pending: None, selection: None, parked: Vec::new() }
     }
 }
 
@@ -115,19 +127,27 @@ impl Drop for Document {
 
 impl Document {
     fn program(&self, p: Provider) -> Result<Program, Hold> {
-        let Some(value) = self.programs.get(&p) else { return Ok(Program::initial(p)) };
+        self.program_accounts(p).map(|(row, _)| row)
+    }
+
+    fn program_accounts(&self, p: Provider) -> Result<(Program, Option<native::Accounts>), Hold> {
+        let Some(value) = self.programs.get(&p) else { return Ok((Program::initial(p), None)) };
         // Never keep native sign-ins in LOCAL. Older builds reject the
         // extra field and hold only this program.
         let mut fields = value.clone();
-        if let Some(records) = fields.as_object_mut().and_then(|m| m.remove("native")) {
-            native::Accounts::decode(p, records).map_err(|_| Hold::Unknown)?;
-        }
+        let native = fields.as_object_mut().and_then(|m| m.remove("native"));
+        let accounts = native.map(|records| native::Accounts::decode(p, records)).transpose().map_err(|_| Hold::Unknown)?;
         let row: Program = serde_json::from_value(fields).map_err(|_| Hold::Unknown)?;
         let supported = |mode| mode == Mode::AccountPool || mode == Program::initial(p).mode;
         if row.generation == 0 || !supported(row.mode) || row.pending.as_ref().is_some_and(|c| c.id.is_empty() || c.target == row.mode || !supported(c.target)) {
             return Err(Hold::Unknown);
         }
-        Ok(row)
+        if let Some(selection) = &row.selection
+            && (row.pending.is_some() || row.mode != Mode::AccountPool || !selection.valid(p, row.generation, accounts.as_ref().ok_or(Hold::Unknown)?))
+        {
+            return Err(Hold::Unknown);
+        }
+        Ok((row, accounts))
     }
 }
 
@@ -271,21 +291,12 @@ impl Change {
     fn current(&self, store: &store::Store) -> Result<(Document, Program), String> {
         let p = self.provider;
         let stale = "The pool’s ownership record has changed.";
-        let doc: Document = match store.read_ownership().map_err(|h| h.message(p.client()))? {
-            Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| Hold::Unknown.message(p.client()))?,
-            None if clients::accounts_required().map_err(|e| e.to_string())? => return Err(Hold::Missing.message(p.client())),
-            None => Document::default(),
-        };
-        let row = doc.program(p).map_err(|e| e.message(p.client()))?;
-        let local = LOCAL.get().ok_or(stale)?;
-        if local.entries.lock().unwrap()[&p].program.as_ref() != Ok(&row) {
-            return Err(stale.into());
-        }
+        let (doc, row) = current_row(store, p)?;
         let matches = match &row.pending {
             Some(c) => self.generation.checked_add(1) == Some(row.generation) && c.id == self.id && c.target == self.target,
             None => self.generation == row.generation && self.target != row.mode,
         };
-        if !matches || self.id.is_empty() || !(self.target == Mode::AccountPool || self.target == Program::initial(p).mode) {
+        if row.switching() || !matches || self.id.is_empty() || !(self.target == Mode::AccountPool || self.target == Program::initial(p).mode) {
             return Err(stale.into());
         }
         Ok((doc, row))
@@ -308,14 +319,22 @@ impl Change {
     /// Record intent first. A restart during the drain must keep this
     /// program held even if there was no ownership file before the change.
     pub fn begin(&self, pool: &crate::gateway::Shared) -> Result<(), String> {
+        self.begin_checked(pool, false)
+    }
+
+    fn begin_checked(&self, pool: &crate::gateway::Shared, private: bool) -> Result<(), String> {
         let _folder = Self::lock_change()?;
         let _idle = managed::idle(self.provider).map_err(|_| BUSY)?;
         let result = pool.ownership_step(
             false,
             |store| self.current(store),
             |store, (mut doc, mut row)| {
+                if private && self.target == Mode::TokenPool && !row.proxy_ready(self.provider, &store.read()?) {
+                    return Err("Sign in separately for Token Pool before returning.".into());
+                }
                 if row.pending.is_none() {
                     row.generation = row.generation.checked_add(1).ok_or("The pool’s ownership generation is exhausted.")?;
+                    row.selection = None;
                     row.pending = Some(Pending { id: self.id.clone(), target: self.target, phase: Phase::Draining });
                     self.save(store, &mut doc, &row)?;
                 }
@@ -357,9 +376,12 @@ impl Change {
             true,
             |store| self.current(store),
             |store, (mut doc, mut row)| {
+                let saved = store.read()?;
+                if self.target == Mode::TokenPool && !row.proxy_ready(p, &saved) {
+                    return Err("Sign in separately for Token Pool before returning.".into());
+                }
                 let pending = row.pending.as_mut().ok_or("The pool’s ownership record has changed.")?;
                 clients::require_accounts(true)?;
-                let saved = store.read()?;
                 if self.target == Mode::AccountPool {
                     row.parked = saved.accounts.iter().filter(|a| a.provider == p).map(|a| a.id.clone()).collect();
                     if pending.phase == Phase::Draining {
@@ -384,5 +406,78 @@ impl Change {
         );
         pool.nudge();
         result
+    }
+}
+
+
+fn current_row(store: &store::Store, p: Provider) -> Result<(Document, Program), String> {
+    let stale = "The pool’s ownership record has changed.";
+    let doc: Document = match store.read_ownership().map_err(|h| h.message(p.client()))? {
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| Hold::Unknown.message(p.client()))?,
+        None if clients::accounts_required().map_err(|e| e.to_string())? => return Err(Hold::Missing.message(p.client())),
+        None => Document::default(),
+    };
+    let row = doc.program(p).map_err(|e| e.message(p.client()))?;
+    let local = LOCAL.get().ok_or(stale)?;
+    if local.entries.lock().unwrap()[&p].program.as_ref() != Ok(&row) {
+        return Err(stale.into());
+    }
+    Ok((doc, row))
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Step {
+    Inspect,
+    Begin,
+    Drain,
+    Finish,
+}
+
+// Sent only to the daemon on the private socket. Reopen the sealed row and
+// compare it with the running pool before reporting either side of a change.
+fn inspect(pool: &crate::gateway::Shared, provider: Provider) -> Result<serde_json::Value, String> {
+    pool.ownership_step(false, |store| {
+        let row = current_row(store, provider)?.1;
+        let saved = store.read()?;
+        let proxy_ready = row.proxy_ready(provider, &saved);
+        let entries = LOCAL.get().ok_or(BUSY)?.entries.lock().unwrap();
+        let entry = &entries[&provider];
+        if row.switching() || entry.program.as_ref() != Ok(&row) { return Err(BUSY.into()) }
+        Ok(serde_json::json!({
+            "managed":"ok", "revision":REVISION, "provider":provider, "generation":row.generation,
+            "mode":row.mode, "pending":row.pending.as_ref().map(|p| &p.id),
+            "target":row.pending.as_ref().map(|p| p.target), "proxy_ready":proxy_ready,
+            "busy":entry.active != 0
+        }))
+    }, |_, view| Ok(view))
+}
+
+impl Change {
+    pub(super) fn step(&self, pool: &crate::gateway::Shared, step: Step) -> Result<serde_json::Value, String> {
+        let view = inspect(pool, self.provider)?;
+        if matches!(step, Step::Inspect) { return Ok(view) }
+        if self.target == Mode::TokenPool && view["proxy_ready"] != true {
+            return Err("Sign in separately for Token Pool before returning.".into());
+        }
+        match step {
+            Step::Inspect => unreachable!(),
+            Step::Begin => self.begin_checked(pool, true)?,
+            Step::Drain => {
+                if view["pending"] != self.id || view["target"] != serde_json::json!(self.target)
+                    || view["generation"].as_u64() != self.generation.checked_add(1) {
+                    return Err("The ownership change no longer matches.".into());
+                }
+                // This socket has a worker of its own. No store or file
+                // lock crosses the wait for requests and renewals.
+                let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|_| BUSY)?;
+                rt.block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(15), self.drained()).await
+                }).map_err(|_| BUSY)?;
+            }
+            Step::Finish if view["busy"] == true => return Err(BUSY.into()),
+            Step::Finish => self.finish(pool)?,
+        }
+        inspect(pool, self.provider)
     }
 }

@@ -1520,6 +1520,14 @@ impl ArmadaApp {
                     return;
                 }
                 if is_update {
+                    if let Some(hp) = self.status.as_ref().and_then(|s| s.host_pieces.as_ref())
+                        && matches!(hp.screens.sync, olo_armada_proto::PieceSyncState::Failed { .. })
+                    {
+                        // Recheck the installed release and running screens
+                        // even if the user clicked an older update prompt.
+                        self.handle(Msg::RunUpdateAction(crate::update_bar::UpdateAction::RetryHostSync), cx);
+                        return;
+                    }
                     let running = self.running_screen_names_for_hold();
                     if !running.is_empty() {
                         self.screens_pane.held_by = running;
@@ -1529,7 +1537,8 @@ impl ArmadaApp {
                     }
                 }
                 let stop = Arc::new(AtomicBool::new(false));
-                let target_spec = self.target_screens_tag();
+                let (target_spec, target_repo) = self.target_screens_release().unzip();
+                let target_repo = target_repo.flatten();
                 let doing = match &target_spec {
                     Some(tag) => olo_kit::tr!("Fetching Olo {}", tag),
                     None => olo_kit::words::tr("Asking for Olo’s release").into(),
@@ -1557,6 +1566,12 @@ impl ArmadaApp {
                     if let Some(tag) = target_spec {
                         owned_args.push("--tag".into());
                         owned_args.push(tag);
+                    }
+                    // (The repository that publishes the release whose tag this is. A fork's
+                    // tags exist only in the fork.)
+                    if let Some(repo) = target_repo {
+                        owned_args.push("--repo".into());
+                        owned_args.push(repo);
                     }
                     if is_update {
                         owned_args.push("--no-chrome".into());
@@ -2337,24 +2352,22 @@ impl ArmadaApp {
         names.into_iter().collect()
     }
 
-    /// Exact release tag or version (`v2026.12.10.3`) to pass to `olo-rex-link screen install --tag`:
-    /// uses the connected release daemon's own release, returns `None` for a dev daemon that reports
-    /// `host_pieces` (so Agent Screens are never compared to this app's release), and falls back to
-    /// this app's release only when talking to a pre-142 daemon that reports no `host_pieces`.
-    fn target_screens_tag(&self) -> Option<String> {
+    /// Use the same build for the tag and its publisher. Only daemons
+    /// from before host sync need the app to supply its own release.
+    /// A development daemon has no target. If a build has no repository
+    /// stamp, the helper chooses the repository.
+    fn target_screens_release(&self) -> Option<(String, Option<String>)> {
         if let Some(st) = &self.status {
             if st.is_release {
-                return st.release_tag.as_deref().or(st.release_version.as_deref()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+                let tag = st.release_tag.as_deref().or(st.release_version.as_deref()).map(str::trim).filter(|s| !s.is_empty())?;
+                return Some((tag.to_owned(), st.release_repo.clone()));
             }
             if st.host_pieces.is_some() {
                 return None;
             }
         }
-        olo_armada_proto::release::release_spec(
-            olo_armada_proto::release::build_release_tag(),
-            olo_armada_proto::release::build_release_version(),
-        )
-        .map(str::to_owned)
+        let tag = olo_armada_proto::release::release_spec(olo_armada_proto::release::build_release_tag(), olo_armada_proto::release::build_release_version())?;
+        Some((tag.to_owned(), olo_armada_proto::release::build_release_repo().map(str::to_owned)))
     }
 
     /// Update prompt shown on the Agent Screens tab when the host's Olo bundle is behind the
@@ -2365,7 +2378,7 @@ impl ArmadaApp {
         }
         let installed = self.screens_pane.status.as_ref().and_then(|s| s.installed.as_deref());
         let caps = self.screens_caps();
-        let target_tag = self.target_screens_tag();
+        let (target_tag, repo) = self.target_screens_release().unzip();
         let target_display = target_tag.as_deref().and_then(|t| olo_armada_proto::release::format_release_name(Some(t), None));
         let running = self.running_screen_names_for_hold();
         compute_screens_update_prompt(&ScreensUpdateCheck {
@@ -2375,6 +2388,7 @@ impl ArmadaApp {
             helper_can_control: caps.can_control,
             helper_stop_expected: caps.stop_expected,
             target_release: target_display.as_deref(),
+            target_repo: repo.flatten().as_deref(),
             live_held_by: &self.screens_pane.held_by,
             running_screens: &running,
         })
@@ -2486,6 +2500,7 @@ pub(crate) struct ScreensUpdateCheck<'a> {
     pub helper_can_control: bool,
     pub helper_stop_expected: bool,
     pub target_release: Option<&'a str>,
+    pub target_repo: Option<&'a str>,
     pub live_held_by: &'a [String],
     pub running_screens: &'a [String],
 }
@@ -2516,6 +2531,9 @@ pub(crate) fn compute_screens_update_prompt(check: &ScreensUpdateCheck<'_>) -> O
     if let Some(hp) = check.host_pieces {
         if hp.screens.installed {
             from_release = hp.screens.release.clone();
+            let screens_is_newer = olo_armada_proto::release::release_ordering(
+                from_release.as_deref(), hp.screens.version.as_deref(), check.target_release, None,
+            ) == Some(std::cmp::Ordering::Greater);
             if !hp.screens_isolate {
                 lacks_isolation = true;
             }
@@ -2529,14 +2547,12 @@ pub(crate) fn compute_screens_update_prompt(check: &ScreensUpdateCheck<'_>) -> O
                     needs_wizard = true;
                 }
                 olo_armada_proto::PieceSyncState::Failed { reason } => {
-                    needed = true;
-                    failed_reason = Some(reason.clone());
+                    if !screens_is_newer {
+                        needed = true;
+                        failed_reason = Some(reason.clone());
+                    }
                 }
                 olo_armada_proto::PieceSyncState::Pending { .. } => {
-                    let screens_is_newer = match (hp.screens.release.as_deref(), check.target_release) {
-                        (Some(inst), Some(target)) => olo_armada_proto::release::compare_release_tags(inst, target) == std::cmp::Ordering::Greater,
-                        _ => false,
-                    };
                     if lacks_isolation || lacks_caps || !screens_is_newer {
                         needed = true;
                     }
@@ -2576,11 +2592,18 @@ pub(crate) fn compute_screens_update_prompt(check: &ScreensUpdateCheck<'_>) -> O
         held_by = check.running_screens.to_vec();
     }
 
-    let title = match (from_release.as_deref(), check.target_release) {
+    let mut title = match (from_release.as_deref(), check.target_release) {
         (Some(from), Some(to)) if from != to => olo_kit::tr!("Update Agent Screens ({} → {})", from, to),
         (None, Some(to)) => olo_kit::tr!("Update Agent Screens (→ {})", to),
         _ => olo_kit::words::tr("Update Agent Screens").to_owned(),
     };
+
+    if let Some(repo) = check.target_repo
+        && (!repo.eq_ignore_ascii_case(olo_armada_proto::release::OFFICIAL_RELEASE_REPO)
+            || check.target_release.is_some() && from_release.as_deref() == check.target_release)
+    {
+        title = olo_kit::tr!("{} from {}", title, repo);
+    }
 
     let mut sentences: Vec<String> = Vec::new();
     if lacks_isolation {
@@ -3111,6 +3134,35 @@ mod tests {
             screen_tree_ask(window, move |_, cx| cx.headless_button_with(at, button, down, plain)).recv_timeout(SCREEN_TREE_HANG_GUARD).expect("the display handles the screen row click");
         }
         screen_tree_ask(window, |_, _| ());
+    }
+
+    /// Set Up Agent Screens asks the host for the daemon's release from the repository the
+    /// daemon says publishes it, the official one or a fork's, never the repository this
+    /// desktop's own Olo came from: a fork's tags exist only in the fork. A daemon that
+    /// names none leaves the choice to the host's helper.
+    #[test]
+    fn set_up_asks_for_the_daemons_release_from_the_daemons_repository() {
+        let (send, installs) = std::sync::mpsc::channel::<String>();
+        let send = std::sync::Mutex::new(send);
+        let (window, _, dir) = screens_window(None, move |command| {
+            if command.contains(" screen 'install'") {
+                let _ = send.lock().unwrap().send(command.to_owned());
+            }
+            (true, "olo-ended:0\n".into())
+        });
+        for (repo, asked) in [(Some("dana/olo"), " '--repo' 'dana/olo'"), (Some("benmyles/olo"), " '--repo' 'benmyles/olo'"), (None, "")] {
+            let sock = dir.join("d.sock");
+            screen_tree_ask(&window, move |app, cx| {
+                let user = UserIdentity { handle: "dana".into(), email: String::new(), display_name: String::new(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
+                app.conn = Some(Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT }));
+                app.screens_pane.host = Some("local".into());
+                app.screens_pane.install = None;
+                app.status = Some(DaemonStatus { is_release: true, release_tag: Some("v2026.12.14.3".into()), release_repo: repo.map(str::to_owned), ..crate::projects::test_host::status(true) });
+                app.screens_message(ScreensMsg::SetUp, cx);
+            });
+            let command = installs.recv_timeout(SCREEN_TREE_HANG_GUARD).expect("Set Up asked the host's helper to install Olo");
+            assert!(command.contains(&format!(" screen 'install' '--tag' 'v2026.12.14.3'{asked} 2>&1")), "daemon's repository {repo:?}: {command}");
+        }
     }
 
     #[test]
@@ -4114,19 +4166,23 @@ mod tests {
             skills: olo_armada_proto::HostPieceInfo::default(),
             pending_updates: Vec::new(),
         };
-        assert!(
-            compute_screens_update_prompt(&ScreensUpdateCheck {
-                host_pieces: Some(&hp_cur),
-                installed_version: Some("2026.12.10.3"),
-                helper_screens_state: true,
-                helper_can_control: true,
-                helper_stop_expected: true,
-                target_release: Some("v2026.12.10.3"),
-                live_held_by: &[],
-                running_screens: &[],
-            })
-            .is_none()
-        );
+        let prompt_for = |pieces: &olo_armada_proto::HostPiecesStatus| compute_screens_update_prompt(&ScreensUpdateCheck {
+            host_pieces: Some(pieces),
+            installed_version: Some("2026.12.10.3"),
+            helper_screens_state: true,
+            helper_can_control: true,
+            helper_stop_expected: true,
+            target_release: Some("v2026.12.10.3"),
+            target_repo: Some("benmyles/olo"),
+            live_held_by: &[],
+            running_screens: &[],
+        });
+        assert!(prompt_for(&hp_cur).is_none());
+        hp_cur.screens.sync = olo_armada_proto::PieceSyncState::Pending { reason: "different publisher".into() };
+        assert_eq!(prompt_for(&hp_cur).unwrap().title, "Update Agent Screens from benmyles/olo");
+        hp_cur.screens.release = Some("v2026.12.11".into());
+        hp_cur.screens.sync = olo_armada_proto::PieceSyncState::Failed { reason: "another release".into() };
+        assert!(prompt_for(&hp_cur).is_none(), "retry would downgrade Agent Screens");
 
         // 2. Stale Olo (v2026.12.07) lacking per-agent screen state: offered update with version,
         // target version, and isolation reason (even when can_control and stop_expected are true!).
@@ -4137,6 +4193,7 @@ mod tests {
             helper_can_control: true,
             helper_stop_expected: true,
             target_release: Some("v2026.12.10.3"),
+            target_repo: Some("benmyles/olo"),
             live_held_by: &[],
             running_screens: &[],
         })
@@ -4158,6 +4215,7 @@ mod tests {
             helper_can_control: true,
             helper_stop_expected: true,
             target_release: Some("v2026.12.10.3"),
+            target_repo: Some("benmyles/olo"),
             live_held_by: &[],
             running_screens: &["qa@r1".into(), "web".into()],
         })

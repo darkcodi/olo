@@ -117,6 +117,13 @@ pub enum HeldInput {
     Key(u32),
     Keysym(u32),
     Button(u32),
+    /// A touchpad swipe's fingers (`SwipeBegin`): when its owner goes,
+    /// the swipe is called off, and a workspace it held half switched
+    /// goes back. Another's begin takes it from the owner, the touchpad's
+    /// too (`on_gesture_swipe_begin`), so an owner going never calls off
+    /// a swipe it didn't begin. Only the owner's own lift lets it go, as
+    /// only the hand that began a swipe ends it (`swipe::Hand`).
+    Swipe,
 }
 
 /// The most one connection is kept as holding (a keyboard has fewer
@@ -132,6 +139,8 @@ impl HeldInput {
             S::Key { key, pressed } => Some((Self::Key(*key), *pressed)),
             S::Keysym { keysym, pressed } => Some((Self::Keysym(*keysym), *pressed)),
             S::Button { button, pressed } | S::ButtonOn { button, pressed, .. } => Some((Self::Button(*button), *pressed)),
+            S::SwipeBegin { .. } => Some((Self::Swipe, true)),
+            S::SwipeEnd { .. } => Some((Self::Swipe, false)),
             // (Not a finger on a touch screen: lifting one for a
             // connection that has gone can press and let go the button
             // under the pointer, wherever that is by then, and a finger
@@ -148,6 +157,7 @@ impl HeldInput {
             Self::Key(key) => S::Key { key, pressed: false },
             Self::Keysym(keysym) => S::Keysym { keysym, pressed: false },
             Self::Button(button) => S::Button { button, pressed: false },
+            Self::Swipe => S::SwipeEnd { cancelled: true, ms: None },
         }
     }
 }
@@ -155,7 +165,10 @@ impl HeldInput {
 /// What one synthetic event makes of what the connections that own
 /// their input hold (`owners`), sent by one of them (`sender`, its
 /// place there) or by a connection that owns nothing. A letting go
-/// takes the thing from whoever had it. A press: the sender's own
+/// takes the thing from whoever had it, but a swipe's lift only from
+/// its sender: from any other it ends nothing (`swipe_end`), and the
+/// owner that has the swipe must still call it off as it goes. A press:
+/// the sender's own
 /// where it is this press that puts it down, or where another owner had
 /// it (whoever pressed last has it: two owners that both pressed Shift
 /// left it down for good, the second having found it down and the
@@ -170,7 +183,11 @@ impl HeldInput {
 pub fn owners_after<T>(owners: &mut [(T, Vec<HeldInput>)], sender: Option<usize>, event: &olo_protocol::SyntheticEvent, seat_down: impl FnOnce() -> bool) -> bool {
     let Some((what, down)) = HeldInput::of(event) else { return true };
     if !down {
-        owners.iter_mut().for_each(|(_, held)| held.retain(|h| *h != what));
+        match sender {
+            Some(at) if what == HeldInput::Swipe => owners[at].1.retain(|h| *h != what),
+            _ if what == HeldInput::Swipe => {}
+            _ => owners.iter_mut().for_each(|(_, held)| held.retain(|h| *h != what)),
+        }
         return true;
     }
     if let Some(at) = sender
@@ -652,7 +669,7 @@ fn accept<B: Backend + 'static>(state: &mut AnvilState<B>, stream: UnixStream) {
 }
 
 impl<B: Backend + 'static> AnvilState<B> {
-    /// Handle one request. `None` means the reply is sent later (screenshots).
+    /// Handle one request. `None` means the reply is sent later (screenshots or command shortcuts).
     pub fn handle_ipc(&mut self, req: Request, conn: &Rc<Conn>) -> Option<Reply> {
         // Several requests can arrive in one read, with no desktop tick
         // between them. Even a window list or a shortcut can use the tree.
@@ -667,12 +684,14 @@ impl<B: Backend + 'static> AnvilState<B> {
             Request::Ping
                 | Request::OwnInput
                 | Request::ListWindows
-                | Request::Overview { show: None }
+                | Request::Overview { show: None, .. }
                 | Request::PaletteContext
                 | Request::LayerClients
                 | Request::Subscribe
                 | Request::SubscribeTo { .. }
                 | Request::GetSettings
+                | Request::CommandKeys
+                | Request::Commands
                 | Request::Workspaces
                 | Request::Outputs
                 | Request::UsableAreas
@@ -1191,7 +1210,11 @@ impl<B: Backend + 'static> AnvilState<B> {
             Request::InputDevices => Reply::InputDevices { devices: self.backend_data.input_devices() },
             Request::Keyboards => {
                 let all = self.backend_data.keyboards();
-                Reply::Keyboards { fn_row: all.iter().filter(|(_, row)| *row).map(|(n, _)| n.clone()).collect(), names: all.into_iter().map(|(n, _)| n).collect() }
+                Reply::Keyboards {
+                    asus_display_key: self.asus_rows.has_asus(),
+                    fn_row: all.iter().filter(|(_, row)| *row).map(|(n, _)| n.clone()).collect(),
+                    names: all.into_iter().map(|(n, _)| n).collect(),
+                }
             }
             Request::Gpus => {
                 let now = self.backend_data.render_node();
@@ -1375,8 +1398,19 @@ impl<B: Backend + 'static> AnvilState<B> {
                             self.run_shortcut_at(info.action, None, Some(output));
                         }
                     } else {
-                        let target = window.and_then(|w| self.window_by_id(w));
-                        self.run_shortcut(info.action, target);
+                        match window.map(|w| self.window_by_id(w).filter(smithay::utils::IsAlive::alive)) {
+                            // The Palette names its original window even for global
+                            // actions like Lock. Refuse a stale ID only if the action
+                            // would use a different window or display in its place.
+                            Some(None)
+                                if info.acts_on_window()
+                                    || info.uses_opening_output()
+                                    || matches!(info.action, olo_protocol::Shortcut::ScreenshotWindow | olo_protocol::Shortcut::CascadeOthers | olo_protocol::Shortcut::FanOutOthers) =>
+                            {
+                                return Some(not_found());
+                            }
+                            target => self.run_shortcut(info.action, target.flatten()),
+                        }
                     }
                     Reply::Ok
                 }
@@ -1391,6 +1425,14 @@ impl<B: Backend + 'static> AnvilState<B> {
                 Err(message) => Reply::Error { message },
             },
             Request::GetSettings => Reply::Settings { settings: self.told_settings() },
+            Request::CommandKeys => Reply::CommandKeys {
+                keys: self.keymap.command_keys().map(|(keys, i)| (self.commands[i].name.clone(), keys.to_string())).collect(),
+            },
+            Request::Commands => Reply::Commands { commands: self.commands.clone() },
+            Request::SetCommands { commands } => match self.set_commands(commands, conn.clone()) {
+                Ok(()) => return None,
+                Err(message) => Reply::Error { message },
+            },
             Request::Looks => Reply::Looks {
                 themes: olo_protocol::LookInfo::all(&self.settings.appearance),
                 icon_sets: olo_protocol::IconSetInfo::all(),
@@ -1402,9 +1444,12 @@ impl<B: Backend + 'static> AnvilState<B> {
                 Reply::Palette { palette: a.palette_of(theme.as_deref().unwrap_or(&a.look), mode.unwrap_or(a.effective_theme)) }
             }
             Request::Hints => Reply::Hints { hints: self.hints.infos() },
-            Request::Overview { show } => {
+            Request::Overview { show, app } => {
                 match show {
-                    Some(true) => self.open_overview(),
+                    Some(true) => match app {
+                        Some(app) => self.open_app_overview(app),
+                        None => self.open_overview(),
+                    },
                     Some(false) => self.close_overview(None),
                     None => {}
                 }
@@ -1456,7 +1501,8 @@ impl<B: Backend + 'static> AnvilState<B> {
                     // window that has gone wasn't, and kept, it was down on
                     // the list with nothing down on the seat.)
                     let what = e.clone();
-                    if self.synthetic_input(e) {
+                    let hand = self.hand_of(conn);
+                    if self.synthetic_input_by(e, hand) {
                         self.ipc.put_down.made(conn, &what);
                     }
                 }
@@ -1487,7 +1533,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 Reply::Ok
             }
             Request::Screenshot { path, output, window, border, pointer, format, as_shown } => {
-                let shot = crate::screenshot::Shot { path: PathBuf::from(path), conn: Some(conn.clone()), output, window, border, pointer, format, as_shown };
+                let shot = crate::screenshot::Shot { path: PathBuf::from(path), conn: Some(conn.clone()), output, window, border, pointer, format, as_shown, withdrawn: None };
                 match self.request_screenshot(shot) {
                     Ok(()) => return None,
                     Err(message) => Reply::Error { message },

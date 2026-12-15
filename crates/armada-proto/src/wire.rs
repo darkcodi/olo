@@ -387,6 +387,12 @@ pub struct DaemonStatus {
     /// Release archive version (`2026.12.10-12345678`), or `None` for a dev build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_version: Option<String>,
+    /// GitHub repository (`owner/name`) that publishes this daemon's release, where its
+    /// build was stamped with one. The app installs Agent Screens by this daemon's tag from
+    /// this repository. `None` for a dev build, an older daemon, and a release built
+    /// without the stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_repo: Option<String>,
     /// Status of every piece Armada puts on this host (Agent Screens, Token Pool, Helper,
     /// Skills) and any pending, held, or failed updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1005,6 +1011,8 @@ pub struct GrantedKey {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
+    Mcp { tree_id: String, scope: crate::integrations::Scope, change: crate::integrations::Mcp },
+    Skill { tree_id: String, scope: crate::integrations::Scope, change: crate::integrations::Skill },
     AnswerCurrent(crate::quick::Answer),
     Port {
         tree_id: String,
@@ -2098,6 +2106,7 @@ pub enum Request {
 
     // --- Per-Harness Provider Pool Mode & Direct Sign-In (`claude`, `codex`, `agy`, `pi`) ---
     ProviderList,
+    ProviderAccounts(crate::provider_accounts::Command),
     ProviderSetPoolEnabled {
         cli: CliKind,
         enabled: bool,
@@ -2366,6 +2375,9 @@ pub fn wire_of(line: &str) -> u32 {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum ResponseData {
+    McpServers(crate::integrations::Servers),
+    McpSignIn(crate::integrations::SignIn),
+    ManagedSkills(crate::integrations::Skills),
     CurrentAnswer(crate::quick::Status),
     Ports(Vec<crate::ports::Listed>),
     Ok,
@@ -2484,6 +2496,8 @@ pub enum ResponseData {
     AgyAuthStatus(AgyAuthStatus),
     AgyLoginSession(AgyLoginSession),
     Providers(Vec<ProviderConfigInfo>),
+    ProviderAccounts(crate::provider_accounts::Snapshot),
+    ProviderPreview(crate::provider_accounts::Preview),
     VaultPublicKey {
         role: crate::VaultReleaseRole,
         fingerprint: String,

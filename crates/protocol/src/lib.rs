@@ -187,7 +187,9 @@ pub enum Request {
         app: launch::DesktopApp,
     },
     /// The direct child of the desktop launch on this connection.
-    DesktopChild { pid: u32 },
+    DesktopChild {
+        pid: u32,
+    },
     /// The launcher still held the unreaped child when app_server
     /// acknowledged opening the child's pidfd.
     ConfirmDesktopChild,
@@ -354,6 +356,18 @@ pub enum Request {
     /// display is composed by its own GPU.
     Gpus,
     GetSettings,
+    /// Active command names and keys for shortcut help. No arguments.
+    CommandKeys,
+    /// The person's command shortcuts ([`Reply::Commands`]). They are
+    /// kept apart from [`Settings`] in a file of app_server's own
+    /// (`commands.json`), so their programs and arguments never reach
+    /// the apps that read settings.
+    Commands,
+    /// Replace the person's command shortcuts with `commands` (an empty
+    /// list clears them) and save them. `SetSettings` never changes them.
+    SetCommands {
+        commands: Vec<shortcuts::CommandShortcut>,
+    },
     /// Every theme, the icon sets, the colours of a theme that can be
     /// changed, and the palette in use: what Preferences ▸ Themes offers.
     /// Choose with `SetSettings` (`appearance.look`; what's changed of a
@@ -371,11 +385,17 @@ pub enum Request {
     /// The keyboard hints showing now (Preferences ▸ Keyboard): each
     /// letter, where it is and what it picks.
     Hints,
-    /// The overview (⌃Space): with `show`, open it (true) or leave it
-    /// (false, everything as it was); answers what it shows.
+    /// The overview (⌃↑): with `show`, open it (true) or leave it
+    /// (false, everything as it was); answers what it shows. With `app`
+    /// (an `app_id`, as [`Request::ListWindows`] gives it) and `show:
+    /// true`, the app Overview (⌃↓): only that app's windows, on every
+    /// workspace. Neither opens while either is out, and the app
+    /// Overview opens only for an app with a window that isn't minimized.
     Overview {
         #[serde(default)]
         show: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
     },
     /// The drag guide showing while a window is moved by its tab
     /// (app_server's `shell::snap`): the guide panel's rectangle, each
@@ -965,12 +985,58 @@ pub enum SyntheticEvent {
     /// An app_server from before it refuses the request whole.
     ButtonOn { window: WindowId, button: u32, pressed: bool },
     /// A touchpad's swipe of `fingers` fingers, `dx`, `dy` points in all,
-    /// begun, moved and ended at once, to the window under the pointer
-    /// (pointer-gestures' swipe): for agents and tests, a page turned (a
-    /// kit window takes three fingers or more to the right as Back, to
-    /// the left as Forward). An app_server from before it refuses the
-    /// request whole.
+    /// begun, moved and ended at once, as [`Self::SwipeBegin`],
+    /// [`Self::SwipeMove`] and [`Self::SwipeEnd`] would make it. app_server
+    /// keeps the swipes it uses: sideways with the fingers Preferences ▸
+    /// Touchpad & Mouse gives workspaces (four unless set to three), the
+    /// workspace going to the next one when `dx` is more than 200 points
+    /// to the left (half of app_server's `swipe::WORKSPACE_TRAVEL`), to
+    /// the one before when it is more than 200 to the right (the other
+    /// way round with `TouchpadSettings::natural_swipe` off); three
+    /// fingers up (`dy` negative) open the Overview, down close it. Every
+    /// other swipe goes to the window under the pointer (pointer-gestures'
+    /// swipe): a kit window takes one of three fingers or more to the
+    /// right as Back, to the left as Forward. Slow: it lands where `dx`,
+    /// `dy` leave it, never as a flick. An app_server from before it
+    /// refuses the request whole.
     Swipe { fingers: u32, dx: f64, dy: f64 },
+    /// Fingers put down on the touchpad to swipe: what the swipe is for
+    /// is decided once they have moved a little ([`Self::SwipeMove`]).
+    /// A swipe already going on ends first, cancelled. An app_server from
+    /// before it refuses the request whole.
+    SwipeBegin { fingers: u32 },
+    /// The swipe's fingers moved by `dx`, `dy` points, `ms` milliseconds
+    /// after the swipe's last event (100 unless given): a workspace being
+    /// switched follows them, as the Overview being opened or closed does.
+    /// A synthetic swipe keeps this time of its own, however fast the
+    /// requests come, so its speed is exactly what they say. Nothing
+    /// without a swipe begun.
+    SwipeMove {
+        dx: f64,
+        dy: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ms: Option<u32>,
+    },
+    /// The swipe's fingers lifted, `ms` milliseconds after its last event
+    /// (100 unless given, fingers that rested): a workspace being switched
+    /// settles on the nearer of the two showing, the Overview opens or
+    /// closes as it is more or less than half out. Fingers lifted less
+    /// than 100 ms after a move (libinput sends none while they lift one
+    /// by one) and moving fast (0.3 points a millisecond or more) carry on
+    /// as momentum scrolling glides, and it lands where they would have
+    /// come to rest: a flick. `cancelled`: the swipe called off, not
+    /// lifted: a workspace being switched goes back to where it was, the
+    /// Overview goes back out or away as it was when the swipe began, with
+    /// no flick, and a window's is sent as called off. (A touchpad's own
+    /// call-off, as its fingers lift one by one, is a lift.) A connection
+    /// that owns its input (`Request::OwnInput`) and goes with a swipe
+    /// begun calls it off so. Nothing without a swipe begun.
+    SwipeEnd {
+        #[serde(default)]
+        cancelled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ms: Option<u32>,
+    },
     /// Press or let go of the key that types `keysym` (an XKB keysym) on
     /// the keyboard's layout, with Shift (or AltGr) as that takes; one
     /// the layout has no key for is typed as it's pressed.
@@ -1081,12 +1147,21 @@ pub enum Reply {
         /// Globe key (`KeyboardSettings::fkeys_first`, `globe_emoji`).
         #[serde(default)]
         fn_row: Vec<String>,
+        /// app_server recognizes an ASUS laptop keyboard by name and USB vendor.
+        #[serde(default)]
+        asus_display_key: bool,
     },
     Gpus {
         gpus: Vec<GpuInfo>,
     },
     Settings {
         settings: Settings,
+    },
+    /// One row per active key, with its command's name.
+    CommandKeys { keys: Vec<(String, String)> },
+    /// [`Request::Commands`]' answer.
+    Commands {
+        commands: Vec<shortcuts::CommandShortcut>,
     },
     /// [`Request::Looks`]' answer: the themes in Preferences' order, the
     /// icon sets a theme can be given, the colours of one that can be
@@ -1931,6 +2006,14 @@ pub struct OutputInfo {
     /// The display this one mirrors (its connector), if it does.
     #[serde(default)]
     pub mirror_of: Option<String>,
+    /// Switched off and out of the desktop (`OutputConfig::enabled`).
+    #[serde(default)]
+    pub off: bool,
+    /// Dark whatever it's set to: the built-in panel turned down to the
+    /// bottom of its brightness. In the desktop still, but nothing on it
+    /// can be seen (the lock screen's password box goes elsewhere).
+    #[serde(default)]
+    pub dark: bool,
     /// Its brightness, 0–1, when it can be set from here.
     #[serde(default)]
     pub brightness: Option<f32>,
@@ -1989,7 +2072,7 @@ pub struct OutputInfo {
 /// the main one. None with only one display, which needs no number, and
 /// for a mirror (it shows another's picture).
 pub fn display_number(outputs: &[OutputInfo], output: &str) -> Option<i32> {
-    let mut shown: Vec<&OutputInfo> = outputs.iter().filter(|o| o.mirror_of.is_none()).collect();
+    let mut shown: Vec<&OutputInfo> = outputs.iter().filter(|o| o.in_desktop()).collect();
     if shown.len() < 2 {
         return None;
     }
@@ -2020,6 +2103,12 @@ pub fn workspace_name(display: Option<i32>, index: u32) -> String {
 }
 
 impl OutputInfo {
+    /// Part of the desktop, with windows and a Deskbar of its own: not
+    /// mirroring another, nor switched off.
+    pub fn in_desktop(&self) -> bool {
+        self.mirror_of.is_none() && !self.off
+    }
+
     /// What people call this display: "Built-in Display", the monitor's
     /// model, or its connector.
     pub fn display_name(&self) -> String {
@@ -2090,6 +2179,12 @@ pub struct OutputConfig {
     /// they change it while it follows the light.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light_bias: Option<f32>,
+    /// Used at all: `Some(false)` switches the display off and takes it
+    /// out of the desktop (its windows go to the others), as a laptop's
+    /// screen beside a monitor. Never every display: with none other on,
+    /// it is used whatever this says. None: on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 impl OutputConfig {
@@ -2113,6 +2208,7 @@ impl OutputConfig {
             auto_rotate: self.auto_rotate.or(other.auto_rotate),
             auto_brightness: self.auto_brightness.or(other.auto_brightness),
             light_bias: self.light_bias.or(other.light_bias),
+            enabled: self.enabled.or(other.enabled),
         }
     }
 }
@@ -3967,6 +4063,25 @@ pub struct TouchpadSettings {
     pub drag_lock: String,
     /// Three-finger drag: 0 off, 3 or 4 fingers.
     pub three_finger_drag: u8,
+    /// How many fingers switch workspaces when they swipe sideways: 4
+    /// (the default), leaving three to go Back and Forward in the window
+    /// under the pointer, or 3, which gives Back and Forward to four.
+    /// app_server keeps the workspace swipe to itself, and three fingers
+    /// up or down for the Overview (`swipe.rs`). `None` from a client
+    /// built before it: app_server keeps the choice it has
+    /// ([`Self::workspace_fingers`] reads it).
+    pub workspace_swipe: Option<u8>,
+    /// Whether sideways swipes go with the fingers (the default, "Natural
+    /// swiping" in Preferences ▸ Touchpad & Mouse ▸ Gestures ▸ Swiping):
+    /// the workspace showing slides the way they go, so fingers to the
+    /// left bring in the next one, and fingers to the right go Back in a
+    /// window, as a page turns. Off, both go the other way, for someone
+    /// used to it on a Mac. Three fingers up open the Overview either way.
+    /// Like `workspace_swipe`, a personal choice no profile sets, and
+    /// `None` from a client built before it ([`Self::natural_swiping`]
+    /// reads it); the kit follows it for Back and Forward
+    /// (`olo_interface::set_natural_swiping`).
+    pub natural_swipe: Option<bool>,
     /// Two fingers pinching reach the window under them (zooming in a
     /// browser, a picture). Off by default: a pinch made by accident
     /// while scrolling zoomed Chrome's pages.
@@ -4003,6 +4118,16 @@ impl TouchpadSettings {
     pub fn mouse_natural(&self) -> bool {
         self.mouse_natural_scroll.unwrap_or(self.natural_scroll)
     }
+
+    /// How many fingers swipe workspaces: 3, or 4 (the default).
+    pub fn workspace_fingers(&self) -> u8 {
+        if self.workspace_swipe == Some(3) { 3 } else { 4 }
+    }
+
+    /// Whether sideways swipes go with the fingers (the default).
+    pub fn natural_swiping(&self) -> bool {
+        self.natural_swipe.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -4030,6 +4155,13 @@ pub struct KeyboardSettings {
     /// F1–F12, its printed features (brightness, volume, …) with Fn held,
     /// as macOS's "Use F1, F2, etc. keys as standard function keys".
     pub fkeys_first: Vec<String>,
+    /// An ASUS laptop's display key (Fn+F7) opens Preferences ▸ Display.
+    /// Off to begin with: the firmware sends Super, then P a millisecond
+    /// later, which a quick Super+P also does. An older client omits
+    /// this field, so app_server keeps the current value. Defaults sends
+    /// `Some(false)`. Revert sends the value from when the panel opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asus_display_key: Option<bool>,
     /// An Apple keyboard's Globe (Fn) key pressed and let go alone shows
     /// the emoji picker, as on a Mac.
     pub globe_emoji: bool,
@@ -4164,6 +4296,9 @@ pub struct SnapPad {
 pub struct OverviewInfo {
     /// It is out (not leaving).
     pub shown: bool,
+    /// The app Overview's app: only its windows are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// Each display's workspaces, global logical pixels.
     pub panes: Vec<OverviewPane>,
     /// Each window, where it shows in its pane and the letter that picks
@@ -4280,6 +4415,8 @@ impl Default for TouchpadSettings {
             glide: 1.0,
             drag_lock: "off".into(),
             three_finger_drag: 0,
+            workspace_swipe: None,
+            natural_swipe: None,
             pinch_zoom: false,
             tap_button_map: "lrm".into(),
             clickfinger_button_map: "lrm".into(),
@@ -4327,6 +4464,12 @@ impl KeyboardSettings {
     pub fn drag_key(&self) -> DragKey {
         self.drag_windows.unwrap_or_default()
     }
+
+    /// Whether an ASUS laptop's display key (Fn+F7) is Olo's: off until
+    /// the person turns it on.
+    pub fn asus_display_key(&self) -> bool {
+        self.asus_display_key.unwrap_or(false)
+    }
 }
 
 impl Default for KeyboardSettings {
@@ -4341,6 +4484,7 @@ impl Default for KeyboardSettings {
             profiles: Vec::new(),
             swap_alt_super: Vec::new(),
             fkeys_first: Vec::new(),
+            asus_display_key: None,
             globe_emoji: true,
             num_lock: true,
             command_key: None,
@@ -4579,6 +4723,12 @@ impl Client {
 mod tests {
 
     #[test]
+    fn an_old_keyboard_list_cannot_offer_the_display_key() {
+        let reply: Reply = serde_json::from_str(r#"{"type":"keyboards","names":["ASUSTeK Computer Inc. N-KEY Device"]}"#).unwrap();
+        assert!(matches!(reply, Reply::Keyboards { asus_display_key: false, .. }));
+    }
+
+    #[test]
     fn the_op_link_follows_the_manager_without_losing_the_users_choice() {
         let mut passwords = PasswordsSecurity { op_cli: true, ..Default::default() };
         assert!(passwords.provides_op());
@@ -4736,6 +4886,8 @@ mod tests {
             rotation: 0,
             main: false,
             mirror_of: mirror.map(Into::into),
+            off: false,
+            dark: false,
             brightness: None,
             number: None,
             panel: None,

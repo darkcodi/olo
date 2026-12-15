@@ -84,7 +84,7 @@ pub mod words;
 
 pub use app::{
     FIRST_SHOW_WAIT, FirstShowHold, Frame, SMALLEST_SCREEN_HEIGHT, SMALLEST_SCREEN_WIDTH, WindowOptions, app_id, begin_move, display_height, hold_first_show, log_to_stderr, message_handler,
-    on_displays_changed, open_or_raise, open_window, open_window_here, proxy, raise, run, screen_room, screen_room_across, set_content_height, stay_resident, tab_step,
+    on_displays_changed, open_or_raise, open_window, open_window_here, proxy, raise, raise_app, run, screen_room, screen_room_across, set_content_height, stay_resident, tab_step,
 };
 pub use lock::{lock_session, unlock_session};
 pub use menu::{Menu, MenuBar, MenuItem};
@@ -93,7 +93,7 @@ pub use olo_interface::*;
 // (`clipboard` is the Interface Kit's: what a program with windows copies and
 // pastes through. One with none holds the clipboard itself: `held_clipboard`.)
 pub use olo_kit_base::clipboard as held_clipboard;
-pub use olo_kit_base::{Proxy, airplay, clock, commands, files, instance, list, metrics, moving, notify, places, restore, settings, store, tracker, watch, workspaces};
+pub use olo_kit_base::{Proxy, airplay, app_names, clock, commands, files, instance, list, metrics, moving, notify, places, restore, settings, store, tracker, watch, workspaces};
 /// A sentence in the language chosen with its parts put in:
 /// `olo_kit::tr!("Updated {} ago", when)` (the kit's words, `words`);
 /// one for another program to show, kept in English: `olo_kit::en!`.

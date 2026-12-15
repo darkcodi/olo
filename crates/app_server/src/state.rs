@@ -182,6 +182,12 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// The pinch going on reaches the window under the pointer (as
     /// Preferences ▸ Touchpad said when it began).
     pub pinching: bool,
+    /// The touchpad swipe going on, and what it is for (`swipe.rs`).
+    pub swipe: Option<crate::swipe::Swipe>,
+    /// Its events so far, to tell a flick as the fingers lift.
+    pub swipe_moves: crate::swipe::Moves,
+    /// Whose fingers it is: they alone move it and end it.
+    pub swipe_hand: Option<crate::swipe::Hand>,
     /// The touch screen's fingers being the pointer where they went down
     /// on what takes no touch (an app with no `wl_touch`, as every Olo
     /// app, or app_server's own frames and tabs): one drags or taps, two
@@ -402,6 +408,9 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// The built-in display's accelerometer and light sensor, and what
     /// they're doing (sensors.rs).
     pub sensors: crate::sensors::Sensors,
+    /// The registered ASUS laptop keyboards, and what their row's keys
+    /// are doing (asus_keys.rs).
+    pub asus_rows: crate::asus_keys::Keyboards,
     /// Their Globe key, pressed alone (apple_keys.rs).
     pub globe: crate::apple_keys::Globe,
     /// The display a workspace was last switched on (its connector): the
@@ -423,6 +432,13 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// go nowhere.
     pub twitch_buttons: Vec<u32>,
     pub settings: olo_protocol::Settings,
+    /// The person's command shortcuts, kept apart from `settings`
+    /// (`desktop::load_commands`) so no app is ever told them.
+    pub commands: Vec<olo_protocol::shortcuts::CommandShortcut>,
+    /// Rows whose programs the startup worker could run. Until it
+    /// answers, no command from disk takes a key.
+    pub runnable_commands: Vec<bool>,
+    pub saving_commands: bool,
     pub(crate) cursor_worker: Option<crate::cursor::ThemeWorker>,
     pub ipc: crate::ipc::IpcState,
     /// Frame times and event-loop lateness, while watched (`timings`).
@@ -458,10 +474,13 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// toward new ones (see `night`).
     pub white_point: Option<[f64; 3]>,
     pub night_fade: Option<crate::night::Fade>,
-    /// Screens that mirror another (out of the Space; see `desktop`).
+    /// Screens out of the Space (see `desktop`): those that mirror
+    /// another, and those switched off.
     pub mirrors: Vec<Output>,
     /// Built-in displays temporarily removed while the lid is closed.
     pub lid_hidden: Vec<Output>,
+    /// Screens switched off (`OutputConfig::enabled`), among `mirrors`.
+    pub displays_off: Vec<Output>,
     /// Layer surfaces that came before any display (`new_layer_surface`),
     /// put on the main one when it comes (`displays_changed`).
     pub homeless_layers: Vec<smithay::desktop::LayerSurface>,
@@ -495,10 +514,7 @@ impl<BackendData: Backend> DataDeviceHandler for AnvilState<BackendData> {
     }
 
     fn action_choice(&mut self, available: WlDndAction, preferred: WlDndAction) -> WlDndAction {
-        if preferred == WlDndAction::Move
-            && available.contains(WlDndAction::Move | WlDndAction::Copy)
-            && self.seat.get_keyboard().is_some_and(|keyboard| keyboard.modifier_state().alt)
-        {
+        if preferred == WlDndAction::Move && available.contains(WlDndAction::Move | WlDndAction::Copy) && self.seat.get_keyboard().is_some_and(|keyboard| keyboard.modifier_state().alt) {
             WlDndAction::Copy
         } else {
             default_action_chooser(available, preferred)
@@ -609,6 +625,13 @@ impl<BackendData: Backend> SeatHandler for AnvilState<BackendData> {
     fn focus_changed(&mut self, seat: &Seat<Self>, target: Option<&KeyboardFocusTarget>) {
         // A tab's tip goes when something else comes forward (`tabtip`).
         self.tab_tip_hide();
+        // The keyboard taken by the Palette, a layer, a menu, the lock
+        // screen or a window that inhibits shortcuts: a group of shortcuts
+        // waiting for its second key is let go of, so that key, pressed
+        // once the keyboard is free again, starts nothing.
+        if !self.keyboard_free_for_commands(target) {
+            self.chord_let_go();
+        }
         let dh = &self.display_handle;
 
         let wl_surface = target.and_then(WaylandFocus::wl_surface);
@@ -726,6 +749,9 @@ impl<BackendData: Backend> KeyboardShortcutsInhibitHandler for AnvilState<Backen
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
         // Just grant the wish for everyone
         inhibitor.activate();
+        // (A group waiting for its second key isn't finished in a window
+        // that takes every key for itself.)
+        self.chord_let_go();
     }
 }
 
@@ -984,13 +1010,9 @@ impl Launches {
 
     fn matching(&mut self, now: Instant, id: &str, child: &DesktopChild, raising: bool) -> Option<usize> {
         self.expire(now);
-        self.desktop.iter().position(|l| {
-            l.launcher
-                && (!raising || l.at > child.issued)
-                && l.app.id == child.entry
-                && !id.is_empty()
-                && (l.app.id == id || l.app.startup_wm_class.as_deref() == Some(id))
-        })
+        self.desktop
+            .iter()
+            .position(|l| l.launcher && (!raising || l.at > child.issued) && l.app.id == child.entry && !id.is_empty() && (l.app.id == id || l.app.startup_wm_class.as_deref() == Some(id)))
     }
 
     /// None rejects the request outright. An expired token cannot seed
@@ -1146,11 +1168,7 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
 
         // A token created by a different client needs its own proof
         // of input. The running app can ask for one on its own connection.
-        let desktop = if maker.is_none() || maker == surface.client().map(|c| c.id()) {
-            self.desktop_grant(now, &surface, Some(&token))
-        } else {
-            None
-        };
+        let desktop = if maker.is_none() || maker == surface.client().map(|c| c.id()) { self.desktop_grant(now, &surface, Some(&token)) } else { None };
         if !fresh && !handed && !launched && desktop.is_none() && !self.is_our_program(&surface) {
             tracing::info!(app = ?launch_app_id(&surface), token_app = ?token_data.app_id, "activation request ignored (no recent input)");
             return;
@@ -1258,12 +1276,8 @@ fn a_desktop_launch_belongs_to_the_live_child_and_its_entry() {
     assert!(launches.bind(&connection(), || Some(pid + 1)).is_none(), "a grandchild claimed the launch");
     let child = launches.bind(&app, || Some(pid)).unwrap();
     assert!(launches.bind(&connection(), || Some(pid)).is_none(), "a second socket claimed the child");
-    let issue = |id: &str, at| DesktopLaunch {
-        app: olo_protocol::launch::DesktopApp { id: id.into(), startup_wm_class: Some("org.example.Maple".into()) },
-        token: id.to_string().into(),
-        launcher: true,
-        at,
-    };
+    let issue =
+        |id: &str, at| DesktopLaunch { app: olo_protocol::launch::DesktopApp { id: id.into(), startup_wm_class: Some("org.example.Maple".into()) }, token: id.to_string().into(), launcher: true, at };
     let later = at + Duration::from_secs(1);
     launches.issue(issue("Maple", at));
     launches.issue(issue("Other", later));
@@ -1776,6 +1790,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             popup_grab: None,
             pacer: Default::default(),
             pinching: false,
+            swipe: None,
+            swipe_moves: Default::default(),
+            swipe_hand: None,
             touch_pointer: None,
             touch_sent: false,
             touch_hides_pointer: false,
@@ -1888,12 +1905,16 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             security_key_taps: Default::default(),
             apple_rows: Default::default(),
             sensors: Default::default(),
+            asus_rows: Default::default(),
             globe: Default::default(),
             last_display: None,
             pressed_display: None,
             told_active: None,
             clipboard_helpers: Vec::new(),
             twitch_buttons: Vec::new(),
+            commands: crate::desktop::load_commands(),
+            runnable_commands: Vec::new(),
+            saving_commands: false,
             settings: {
                 let settings = crate::desktop::load_settings();
                 olo_kit_base::words::start(&settings.language);
@@ -1925,6 +1946,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             night_fade: None,
             mirrors: Vec::new(),
             lid_hidden: Vec::new(),
+            displays_off: Vec::new(),
             homeless_layers: Vec::new(),
             desktop_shown: Vec::new(),
             arranged: Vec::new(),
@@ -2020,6 +2042,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 state.listen_to_sensors();
             }
         }
+        state.listen_to_keyboard_light();
         if let Some(presence) = state.power.presence_rx.take() {
             let _ = state.handle.insert_source(presence, |event, _, state| {
                 if let smithay::reexports::calloop::channel::Event::Msg(now) = event {
@@ -2028,7 +2051,10 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             });
         }
         state.presence_settings();
-        state.keymap.set_bindings(olo_protocol::shortcuts::bindings(&state.settings.keyboard.profile));
+        if !state.commands.is_empty() {
+            state.handle.insert_idle(|s| s.check_command_programs());
+        }
+        state.rebind_keys();
         state.chords_changed();
         state.keymap.set_chrome(olo_protocol::app_keys::chrome_keys(&state.settings.keyboard.profile));
         if let Some(found) = state.power.displays_found.take() {
@@ -2044,16 +2070,18 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         if BackendData::IS_SESSION {
             state.watch_login();
             let (lid_tx, lid_rx) = smithay::reexports::calloop::channel::channel();
-            if let Err(e) = olo_system::power::watch_lid(move |closed| {
-                let _ = lid_tx.send(closed);
-            }) {
+            let (again_tx, again_rx) = smithay::reexports::calloop::channel::channel();
+            if let Err(e) = olo_system::power::watch_lid(
+                move |closed| {
+                    let _ = lid_tx.send(closed);
+                },
+                move || {
+                    let _ = again_tx.send(());
+                },
+            ) {
                 warn!("not watching the lid: {e}");
-            } else if let Err(e) = state.handle.insert_source(lid_rx, |event, _, state| {
-                if let smithay::reexports::calloop::channel::Event::Msg(closed) = event {
-                    state.lid_changed(closed);
-                }
-            }) {
-                warn!("can't receive lid changes: {e}");
+            } else {
+                state.watch_lid_events(lid_rx, again_rx);
             }
         }
         crate::text::warm_up();
@@ -2067,6 +2095,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
     pub fn pre_repaint(&mut self, output: &Output, frame_target: impl Into<Time<Monotonic>>) {
         let frame_target = frame_target.into();
         self.overview_tick();
+        self.slide_tick();
         self.glide_tick();
         self.snap_tick();
         self.pace_scroll(output);
@@ -2283,9 +2312,18 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
 }
 
 pub fn update_primary_scanout_output(space: &Space<WindowElement>, output: &Output, dnd_icon: &Option<DndIcon>, cursor_status: &CursorImageStatus, render_element_states: &RenderElementStates) {
+    // A window's frame callbacks come from its primary display. The default
+    // comparison keeps the one of higher refresh, which kept a monitor
+    // switched off (out of the desktop, drawing nothing) over the panel the
+    // window moved to: its callbacks came only from the once-a-second
+    // fallback, and every key took up to a second to show (found on a
+    // laptop with a 100 Hz monitor, 2026-12-14). A display out of the
+    // desktop gives way to the one drawing the window.
     space.elements().for_each(|window| {
         window.with_surfaces(|surface, states| {
-            update_surface_primary_scanout_output(surface, output, states, None, render_element_states, default_primary_scanout_output_compare);
+            update_surface_primary_scanout_output(surface, output, states, None, render_element_states, |current, current_state, next, next_state| {
+                if space.output_geometry(current).is_none() { next } else { default_primary_scanout_output_compare(current, current_state, next, next_state) }
+            });
         });
     });
     // A layer surface belongs to one display, and only that display's pass
@@ -2394,6 +2432,12 @@ pub trait Backend {
     fn output_on(&self, _output: &Output) -> bool {
         true
     }
+    /// Whether a connector of an outside display is connected to a GPU,
+    /// whether or not it has an output mapped (a connector without a CRTC
+    /// still counts connected to logind's docked check).
+    fn external_connector_connected(&self) -> bool {
+        false
+    }
     fn seat_name(&self) -> String;
     /// Push touchpad/mouse settings to input devices.
     fn apply_input_settings(&mut self, _settings: &olo_protocol::Settings) {}
@@ -2431,8 +2475,11 @@ pub trait Backend {
     fn set_displays_on(&mut self, _on: bool) {}
     /// Turn one screen off, or back on: the built-in panel at the bottom
     /// of its brightness. It stays the display it was (its windows where
-    /// they are); nothing is drawn on it meanwhile.
-    fn set_output_on(&mut self, _output: &Output, _on: bool) {}
+    /// they are); nothing is drawn on it meanwhile. False if it couldn't
+    /// be switched off: it is still on, and drawn on as before.
+    fn set_output_on(&mut self, _output: &Output, _on: bool) -> bool {
+        true
+    }
     /// Scale the screens' gamma ramps by these red, green, blue gains
     /// (night light; `[1.0; 3]` is neutral).
     fn set_white_point(&mut self, _gains: [f64; 3]) {}

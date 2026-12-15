@@ -38,6 +38,8 @@ mod face_unlock;
 mod fastmail;
 mod form;
 mod google;
+mod imap;
+mod imap_dialog;
 mod integrations;
 mod keyboard;
 mod language;
@@ -347,12 +349,15 @@ impl Prefs {
         // A setting to show (the command palette's, `olo_xdg::settings`):
         // its panel opens with it lit, on its tab, in its box.
         let (mut show, mut tab, mut group, mut rest) = (None, None, None, Vec::new());
+        // (Mail's Add an Account…: the IMAP tab, and its dialog over it.)
+        let mut add_imap = false;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--show" => show = it.next().cloned(),
                 "--tab" => tab = it.next().cloned(),
                 "--group" => group = it.next().cloned(),
+                "--add-imap-account" => add_imap = true,
                 _ => rest.push(a.clone()),
             }
         }
@@ -381,6 +386,9 @@ impl Prefs {
         {
             window.messenger().send(PanelMsg::Show { tab, group, name: show });
         }
+        if add_imap {
+            imap_dialog::open(None);
+        }
         // A backup opened from Tracker: what it holds, ready to import
         // (waiting for the panel made for it, or taken by the one there).
         if let Some(file) = files.last() {
@@ -402,9 +410,13 @@ impl Prefs {
                 // Undo must send Off when the previous settings omitted the
                 // field, or the server keeps the key the user just chose.
                 s.keyboard.drag_windows.get_or_insert(olo_protocol::DragKey::Off);
+                s.keyboard.asus_display_key.get_or_insert(false);
                 // And mice's natural scrolling, as it was in effect (the
-                // touchpad's, when the settings didn't have it).
+                // touchpad's, when the settings didn't have it), and the
+                // swipes' fingers and way.
                 s.touchpad.mouse_natural_scroll = Some(s.touchpad.mouse_natural());
+                s.touchpad.workspace_swipe = Some(s.touchpad.workspace_fingers());
+                s.touchpad.natural_swipe = Some(s.touchpad.natural_swiping());
                 // The first copy is also what Revert goes back to.
                 if self.settings.is_none() {
                     for w in &self.windows {
@@ -472,6 +484,7 @@ struct Kept {
 
 /// What a panel's window is told.
 pub enum PanelMsg {
+    Commands(Result<Vec<olo_protocol::shortcuts::CommandShortcut>, String>),
     Refused(server::Warning),
     /// What it shows changed (the settings, what a worker found).
     Redraw,
@@ -639,6 +652,11 @@ impl View for PanelView {
     fn message(&mut self, message: PanelMsg, cx: &mut Cx<Self>) {
         match message {
             PanelMsg::Redraw => {}
+            PanelMsg::Commands(answer) => {
+                if let Some(k) = keyboard::state_of(self) {
+                    k.shortcuts.received(answer, cx);
+                }
+            }
             PanelMsg::Refused(mut warning) => {
                 if let Some(refusal) = &warning.refusal {
                     if let Some(preview) = &refusal.preview {

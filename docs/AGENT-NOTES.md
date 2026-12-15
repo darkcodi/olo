@@ -699,6 +699,18 @@ did is not known. Look that a tool's programs are built before it
 starts (`shot-card-check` does), and read a session's log before
 believing a timeout.
 
+### A headless app_server that locks starts a real `olo-lock` (2026-12-14)
+
+`lock_screen` starts the lock screen with `spawn_private("olo-lock")`,
+and `olo_xdg::find_program` looks beside the running program first and
+then on PATH. An integration test (`crates/app_server/tests/*.rs`) runs
+`target/debug/olo-app-server` with the shell's PATH, so a test there
+that locks starts `target/debug/olo-lock` when it is built, or the one
+installed on the computer. A test that needs the lock belongs in the
+in-process rig (`test_panels::isolated`): it clears the environment,
+PATH with it, and no `olo-lock` sits beside the test binary
+(`swipe_input_tests` locks mid-swipe there).
+
 ### DiskBackup's window in a state of your choosing
 
 `OLO_DISKBACKUP_DIR=DIR olo-diskbackup` (in a test session) reads its
@@ -4933,6 +4945,29 @@ Pro 14" (M1 Pro, 2021: J314s)". What met an agent working on it:
   and compares it with the files in the current checkout. A binary
   reused from another checkout may compare the two checkouts' icons.
 
+## An ASUS ProArt PX13 under CachyOS (2026-12-11)
+
+- What a key sends depends on how long the person holds Fn. The display
+  key's Super stays down until Fn is let go, so every key pressed in the
+  same Fn hold arrives with Super held. A recording of the Fn keys needs
+  each key on its own, with Fn let go between keys, or the keys mix.
+- F7 and a typed Super+P can't be told apart except by the time between
+  Super and P (recorded 2026-12-15, 20 presses of Fn+F7 and 22 Super+P
+  chords as fast as a person could press them, from the typing node
+  `event5`). F7: 0.8 to 1.0 ms, in every press. Chords: 2, 4, 9, 11, 18
+  ms and up. The vendor node (`event4`) and the ASUS interface (`hidraw1`)
+  send nothing for F7, and both keys carry the ordinary scancodes
+  (0x700e3 for Left Meta, 0x70013 for P). A recorder only needs read
+  access to those nodes, which the `input` group has; it grabs nothing.
+  Keep only the keys of interest from `event5`, since it carries
+  everything typed.
+- `/sys/class/leds/asus::kbd_backlight/brightness_hw_changed` can't be
+  read (ENODATA) until the light key has been pressed once since boot.
+- The kernel's ring buffer here fills with overlayfs lines from rootless
+  containers, so the boot's own messages (firmware, the amplifiers) were
+  gone by the evening: read `journalctl -k -b` early, or grep for the
+  driver by name.
+
 ## Working with the repository
 
 - **A shell script isn't edited while it runs.** bash reads a script
@@ -8940,9 +8975,10 @@ above is of the days before). What met:
   that isn't the account's own has no Token Pool");
   `OLO_ARMADA_POOL_SOCK` names one for it.
 - **Host piece lockstep and release stamping (2026-12-10, host-sync).**
-  Release builds pass `OLO_RELEASE_TAG` and `OLO_RELEASE_VERSION` into
+  Release builds pass `OLO_RELEASE_TAG`, `OLO_RELEASE_VERSION` and
+  `OLO_RELEASE_REPO` (the repository the release is published to) into
   Cargo so `olo-armadad`, `olo-armada`, `olo-rex-link`, and
-  `olo-pool-host` know their exact release `X` (dev builds leave both
+  `olo-pool-host` know their exact release `X` (dev builds leave them
   unset and set `DaemonStatus::is_release = false`, so dev/test daemons
   never download release archives or mark release-mismatch updates
   pending). `tools/dev/host-upgrade` now also upgrades the host's
@@ -8959,6 +8995,11 @@ above is of the days before). What met:
   enable the worker on a non-default `OLO_ARMADA_STATE_DIR` via
   `OLO_ARMADA_TEST_HOST_SYNC=1` + `OLO_ARMADA_TEST_RELEASE_TAG` against
   stand-in helpers and never touch the live account, pool, or screens.
+  A stand-in for a daemon given `OLO_ARMADA_TEST_RELEASE_REPO` must
+  list `install-repo` in its `screen --protocol` capabilities and write
+  that `repo` into the prefix's `release.json`. Otherwise the daemon
+  reports `NeedsHelper`, or reports the install `Failed` because the
+  record doesn't name the repository it asked for.
 - **A host's installed `~/.local/share/olo/desktop` bundle can lag
   `olo-armadad` and break per-agent screen isolation (2026-12-10,
   screens-shared).** `olo-armadad` isolates each agent's screens by
@@ -9011,3 +9052,22 @@ nothing to deliver. The handover now waits for the two rules around Pi’s
 empty editor and the context footer below them. The fixture lets the
 first run exit before drawing those rows and checks the next run’s
 first prompt. [Pi 0.76’s editor](https://github.com/badlogic/pi-mono/blob/v0.76.0/packages/tui/src/components/editor.ts)
+
+## Olo on NixOS with a root wiped at boot (2026-12-13, a ThinkPad T460s)
+
+Olo Doctor's root fixes write `/etc` and `/usr/local`. On NixOS with
+impermanence, both are erased at every boot, and `/etc/systemd/system`
+is a link into the read-only Nix store. A fix there either fails or
+lasts until the next boot. The fan profile's helper copies `olo-fans` to
+`/usr/local/libexec/olo` and writes `olo-fans.service`, so on that host
+the unit, `/etc/olo/fans` and `options thinkpad_acpi fan_control=1`
+are declared in the NixOS configuration instead. UPower isn't on by
+default there, and Preferences offers no charge limit without it.
+
+Where Jato isn't installed (as on that NixOS machine), Olo's crates
+build with Cargo, as CLAUDE.md allows: `nix-shell` with the pinned
+nightly from rust-overlay (`rust-bin.nightly."2026-11-14"`), `mold`,
+`clang` with `LIBCLANG_PATH`, `cmake`, `nasm` (rav1d's assembly), and
+the libraries app_server links. nixpkgs names libseat's package `seatd`.
+libdisplay-info-sys 0.3 takes libdisplay-info below 0.4, and nixpkgs
+26.11 has 0.4.0, so the shell needs 0.3.0 built from its tarball.

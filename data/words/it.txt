@@ -342,6 +342,9 @@ Orologio a 24 ore
 4 weeks
 4 settimane
 
+465 with TLS, or 587 with STARTTLS.
+465 con TLS, o 587 con STARTTLS.
+
 48 hours
 48 ore
 
@@ -955,6 +958,12 @@ I pacchetti e gli aggiornamenti di questo repository appariranno insieme a quell
 
 Add an App…
 Aggiungi app…
+
+Add an IMAP Account
+Aggiungi account IMAP
+
+Add an IMAP Account…
+Aggiungi account IMAP…
 
 Add an account in Preferences
 Aggiungi un account nelle Preferenze
@@ -2145,6 +2154,9 @@ Richiesta all’host…
 Asking whether {} can use sudo
 Verifica che {} possa usare sudo
 
+Asking {} for its mail settings…
+Richiesta a {} delle sue impostazioni di posta…
+
 Asking…
 Richiesta in corso…
 
@@ -3050,11 +3062,26 @@ Impossibile spostare {} su {}
 Can’t reach {}
 Impossibile raggiungere {}
 
+Can’t sign in
+Accesso non riuscito
+
 Cap unwritten data in memory
 Limita i dati non ancora scritti in memoria
 
 Caps Lock is another Control key
 Usa Blocco maiuscole come secondo tasto Control
+
+Turn on another display before switching off {}.
+Accendi un altro schermo prima di spegnere {}.
+
+Olo couldn’t switch off {}. It’s still on.
+Olo non ha potuto spegnere {}. Lo schermo è ancora acceso.
+
+Olo couldn’t restore the previous settings for {}. Check the display settings.
+Olo non ha potuto ripristinare le impostazioni precedenti di {}. Controlla le impostazioni dello schermo.
+
+{} is switched off.
+{} è spento.
 
 Capture Client Requests Again
 Cattura di nuovo le richieste dei client
@@ -3142,6 +3169,9 @@ Modifica porta…
 
 Change them in Preferences ▸ Keyboard ▸ Shortcuts.
 Modificale in Preferenze ▸ Tastiera ▸ Abbreviazioni.
+
+Change what you need, then save.
+Cambia ciò che serve, poi salva.
 
 Change {} to {}?
 Passare {} a {}?
@@ -3238,6 +3268,9 @@ Controlla il nome dell’account e verifica che una delle tue chiavi sia in ~{}/
 
 Check the backups chosen are whole, quickly: everything they need there, the store’s checksums compared with what was sent, and a few samples read back (as after each backup). What’s damaged is repaired as far as it can be.
 Verifica rapida dei backup selezionati: controlla che ci siano tutti i dati, confronta le somme di controllo con quelle inviate e rilegge qualche campione, come al termine di ogni backup. Ripara i danni dove possibile.
+
+Check them, then add the account. Nothing has been sent to them yet.
+Controllali, poi aggiungi l’account. Non è stato ancora inviato loro nulla.
 
 Checked
 Verificato
@@ -4003,6 +4036,10 @@ Connesso {}
 Connected {}, but its sign-in wasn’t allowed {}: Sign In Again and allow everything it asks.
 Account {} collegato, ma senza accesso a {}. Scegli Accedi di nuovo e concedi tutti i permessi richiesti.
 
+Connected, {n} mailboxes
+one: Connesso, {n} casella
+other: Connesso, {n} caselle
+
 Connected, {}%
 Connesso, {}%
 
@@ -4083,6 +4120,9 @@ Contenuto
 
 Context switches
 Cambi di contesto
+
+Continue
+Continua
 
 Control
 Controllo
@@ -5582,6 +5622,9 @@ Ogni account
 Each agent screen keeps what was done on it and the frames it drew, to replay or export as a video. The oldest goes first.
 Ogni schermo agente conserva le azioni e i fotogrammi mostrati, così puoi rivederli o esportarli come video. I più vecchi vengono eliminati per primi.
 
+Each battery uses its own charge settings.
+Ogni batteria usa le proprie impostazioni di carica.
+
 Each box {} shows that Auto Approve may answer counts down {} over it, then is answered Yes. Stop, or a key typed in its terminal, leaves that box to you.
 Ogni riquadro di {} a cui Approvazione automatica può rispondere fa un conto alla rovescia di {}, poi riceve Sì. Interrompi, o un tasto premuto nel suo terminale, lascia a te quel riquadro.
 
@@ -5677,6 +5720,9 @@ Modifica connessione all’host
 
 Edit Host…
 Modifica host…
+
+Edit IMAP Account
+Modifica account IMAP
 
 Edit Location
 Modifica posizione
@@ -6837,6 +6883,18 @@ Avanti…
 Found as {}. Leave it empty for that name.
 Rilevato come {}. Lascia vuoto per usare questo nome.
 
+Found by trying the usual server names.
+Trovato provando i nomi di server consueti.
+
+Found in Olo’s list of providers.
+Trovato nell’elenco dei provider di Olo.
+
+Found in {}’s DNS.
+Trovato nel DNS di {}.
+
+Found in {}’s own mail settings.
+Trovato nelle impostazioni di posta di {}.
+
 Four fingers
 Quattro dita
 
@@ -7590,6 +7648,12 @@ Pressione I/O
 ID
 ID
 
+IMAP
+IMAP
+
+IMAP over TLS is on port 993.
+IMAP su TLS usa la porta 993.
+
 INI
 INI
 
@@ -7870,8 +7934,20 @@ Include {}. L’installazione riavvia il server delle finestre. Le finestre di O
 Includes {}. Your windows stay open.
 Include {}. Le finestre resteranno aperte.
 
+Incoming (IMAP)
+In entrata (IMAP)
+
 Incoming call
 Chiamata in arrivo
+
+Incoming port
+Porta in entrata
+
+Incoming server
+Server in entrata
+
+Incoming user name
+Nome utente in entrata
 
 Incomplete expression
 Espressione incompleta
@@ -8089,6 +8165,12 @@ Invita:
 Is waiting for me
 Mi sta aspettando
 
+Issued by
+Rilasciato da
+
+Issued to
+Rilasciato a
+
 It Matches
 Corrisponde
 
@@ -8178,6 +8260,9 @@ Resta:
 
 It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine); none is connected now. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
 Chi è davanti al computer può regolare via USB la luminosità di monitor come Apple Studio Display, Pro Display XDR e LG UltraFine. Nessuno di questi monitor è collegato. La correzione installa /etc/udev/rules.d/70-olo-displays.rules.
+
+It looks like name@example.org.
+Ha la forma nome@example.org.
 
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 Potrebbe essere in un’altra conversazione rispetto a quella registrata, e non è stato possibile provarlo: {}.
@@ -8539,6 +8624,9 @@ Eliminare un download danneggiato?
 {} is damaged ({}), so the update stopped before changing anything. If it’s deleted, the next update downloads it again.
 {} è danneggiato ({}), quindi l’aggiornamento si è fermato prima di cambiare qualcosa. Se lo elimini, il prossimo aggiornamento lo scarica di nuovo.
 
+Update Passwords and try again.
+Aggiorna Passwords e riprova.
+
 Update without these packages?
 Aggiornare senza questi pacchetti?
 
@@ -8622,6 +8710,9 @@ Il responsabile del pacchetto non ha inserito una descrizione.
 
 Its packages’ signatures aren’t checked.
 Le firme dei suoi pacchetti non vengono verificate.
+
+Its password isn’t in the keyring. Edit the account and type it again.
+La sua password non è nel portachiavi. Modifica l’account e digitala di nuovo.
 
 Its password isn’t in the keyring: remove it and add it again.
 La password non è nel portachiavi. Rimuovi e aggiungi di nuovo l’account.
@@ -8801,6 +8892,9 @@ Kache
 
 Kache: Build Cache
 Kache: cache delle build
+
+Keep
+Mantieni
 
 Keep Both
 Mantieni entrambi
@@ -9438,6 +9532,9 @@ Come:
 Limit
 Limite
 
+Limit charging
+Limita la carica
+
 Limit charging to {}%
 Limita la carica al {}%
 
@@ -9711,8 +9808,14 @@ Ricerca del telefono…
 Looking for volumes…
 Ricerca dei volumi…
 
+Looking for {}’s mail servers…
+Ricerca dei server di posta di {}…
+
 Looking this computer over…
 Controllo del computer…
+
+Looking up {}’s mail servers…
+Ricerca dei server di posta di {} nel DNS…
 
 Looking…
 Ricerca…
@@ -9824,6 +9927,12 @@ La posta viene letta solo quando una pagina attende un codice, per un minuto al 
 
 Mail is read only while a page waits for a code, for up to a minute. A phone, set up in Phone, is looked in too.
 La posta viene letta solo quando una pagina attende un codice, per un minuto al massimo. La ricerca include anche il telefono configurato in Telefono.
+
+Mail reads and sends mail for your accounts on other IMAP servers, such as mailbox.org, Posteo, iCloud or a domain of your own.
+Mail legge e invia la posta dei tuoi account su altri server IMAP, come mailbox.org, Posteo, iCloud o un tuo dominio.
+
+Mail stops reading this account. Its mail stays on the server.
+Mail smette di leggere questo account. La sua posta resta sul server.
 
 Mail to {} ({})
 Email a {} ({})
@@ -9938,6 +10047,9 @@ Gestisci…
 
 Manually
 Manualmente
+
+Many providers need an app password for Olo instead of your account password. Olo keeps the password in your login keyring.
+Molti provider chiedono una password per l’app per Olo invece di quella del tuo account. Olo tiene la password nel tuo portachiavi di accesso.
 
 Mapped
 Mappato
@@ -10184,6 +10296,9 @@ Più rumore
 
 More space between windows
 Più spazio tra le finestre
+
+Most take the whole address.
+Quasi tutti si aspettano l’indirizzo completo.
 
 Mostly clear
 Quasi sereno
@@ -10911,6 +11026,9 @@ Nessun gruppo
 No Guesses Found
 Nessun suggerimento
 
+No IMAP accounts yet
+Ancora nessun account IMAP
+
 No Item Selected
 Nessun elemento selezionato
 
@@ -11439,6 +11557,9 @@ Non ancora chiesto
 Not at their prompts in time, so the move’s message isn’t typed in: {}.
 Non erano al loro prompt in tempo, quindi il messaggio dello spostamento non viene digitato: {}.
 
+Not authorized
+Non autorizzato
+
 Not backed up yet
 Nessun backup finora
 
@@ -11730,6 +11851,9 @@ Fino ad allora non viene salvato nulla.
 Nothing is saved while Armada can’t read its settings.
 Non viene salvato nulla finché Armada non riesce a leggere le sue impostazioni.
 
+Nothing is sent to them yet.
+Non viene ancora inviato nulla.
+
 Nothing matches “{}”.
 Nessun risultato per «{}».
 
@@ -11840,6 +11964,9 @@ Non è stato rimosso nulla dalla cartella di {}: ora è connesso un altro host.
 
 Nothing was removed: another host is connected now.
 Non è stato rimosso nulla: ora è connesso un altro host.
+
+Nothing was sent to it.
+Non gli è stato inviato nulla.
 
 Nothing was sent. {}
 Non è stato inviato nulla. {}
@@ -12147,6 +12274,21 @@ Olo Rex Client: agenti e sessioni
 Olo Rex:
 Olo Rex:
 
+Olo couldn’t find this address’s servers.
+Olo non ha trovato i server di questo indirizzo.
+
+Olo couldn’t make a secure connection to {}. Check the port and security.
+Olo non è riuscito a stabilire una connessione sicura con {}. Controlla la porta e la sicurezza.
+
+Olo couldn’t save the account.
+Olo non è riuscito a salvare l’account.
+
+Olo couldn’t sign in to the incoming server.
+Olo non è riuscito ad accedere al server in entrata.
+
+Olo couldn’t sign in to the outgoing server.
+Olo non è riuscito ad accedere al server in uscita.
+
 Olo doesn’t have {} app on this computer: give its client’s ID and secret (Google Cloud ▸ its Olo project ▸ Clients), or Cancel and Add a Google Account… to have the agent do it.
 L’app di {} non è su questo computer. Inserisci ID e segreto del client (Google Cloud ▸ progetto di Olo ▸ Client) oppure scegli Annulla e poi Aggiungi account Google… per affidare il compito all’agente.
 
@@ -12224,6 +12366,15 @@ Olo è in esecuzione su questo computer: non c’è nulla da installarvi.
 
 Olo saying its name
 Olo pronuncia il suo nome
+
+Olo signs in to both servers again before it keeps the change.
+Olo accede di nuovo a entrambi i server prima di tenere la modifica.
+
+Olo signs in to both servers and signs out again. No mail is sent.
+Olo accede a entrambi i server e poi esce. Non viene inviata posta.
+
+Olo signs in with it to check the servers.
+Olo la usa per accedere e controllare i server.
 
 Olo updates its skills for agents at each agent’s start, or now.
 Olo aggiorna le sue skill per gli agenti a ogni avvio di un agente, o adesso.
@@ -12501,6 +12652,15 @@ Sono supportati solo i repository su github.com.
 Only on battery power
 Solo a batteria
 
+Only some batteries may have changed.
+Potrebbero essere cambiate solo alcune batterie.
+
+Only some batteries may have changed. {}
+Potrebbero essere cambiate solo alcune batterie. {}
+
+Only some of the batteries are limited. Turn on to limit them all.
+Solo alcune batterie sono limitate. Attiva per limitarle tutte.
+
 Only the active window shows, zoomed, with its dialogs over it.
 Si vede solo la finestra attiva, ingrandita, con le sue finestre di dialogo sopra.
 
@@ -12672,6 +12832,9 @@ Apri la pagina di accesso su questo computer, o scansiona il codice con il telef
 Open the website
 Apri il sito web
 
+Open the {} Tab
+Apri la scheda {}
+
 Open with {}
 Apri con {}
 
@@ -12819,6 +12982,18 @@ Fuori dall’elenco e dal conteggio della scheda, solo per te: in Archiviati.
 Outdoor License
 Licenza di caccia e pesca
 
+Outgoing (SMTP)
+In uscita (SMTP)
+
+Outgoing port
+Porta in uscita
+
+Outgoing server
+Server in uscita
+
+Outgoing user name
+Nome utente in uscita
+
 Output
 Uscita
 
@@ -12830,6 +13005,9 @@ Panoramica
 
 Overview of every window
 Panoramica di tutte le finestre
+
+Overview of the application's windows
+Panoramica delle finestre dell’applicazione
 
 Overwrite the old data with zeros (slow)
 Sovrascrivi i dati precedenti con zeri (lento)
@@ -13092,6 +13270,9 @@ Passwords è bloccato
 Passwords is locked.
 Passwords è bloccato.
 
+Passwords isn’t connected. Reopen Passwords and try again.
+Passwords non è connesso. Riapri Passwords e riprova.
+
 Passwords isn’t running.
 Passwords non è in esecuzione.
 
@@ -13112,6 +13293,9 @@ Passwords conserva i tuoi elementi cifrati su questo computer e può sincronizza
 
 Passwords keeps your items on this computer, encrypted, and can keep them in step with your 1Password accounts both ways. To sync, turn on Settings ▸ Developer ▸ Integrate with other apps in 1Password, then name the accounts.
 Passwords conserva i tuoi elementi cifrati su questo computer e può sincronizzarli in entrambe le direzioni con i tuoi account 1Password. In 1Password attiva Impostazioni ▸ Sviluppatore ▸ Integra con altre app, poi indica gli account.
+
+Passwords lost its connection. Olo will ask for approval again.
+Passwords ha perso la connessione. Olo ti chiederà di nuovo l’autorizzazione.
 
 Passwords on this screen has no SSH keys shared with it.
 Passwords su questo schermo non ha chiavi SSH condivise con esso.
@@ -13237,6 +13421,9 @@ Impostazioni telefono…
 
 Phone number:
 Numero di telefono:
+
+Pi
+Pi
 
 Pi uses the endpoints its own settings name.
 Pi usa gli endpoint indicati dalle sue impostazioni.
@@ -13369,6 +13556,9 @@ Pool
 
 Port
 Porta
+
+Port 143 wants STARTTLS, which Olo doesn’t use for IMAP.
+La porta 143 richiede STARTTLS, che Olo non usa per IMAP.
 
 Port {} is in use by another app.
 La porta {} è usata da un’altra app.
@@ -13525,6 +13715,9 @@ Disposizione automatica precedente
 
 Previous day, week or month
 Giorno, settimana o mese precedente
+
+Previous fingerprint: {}
+Impronta precedente: {}
 
 Previous tab in the window
 Scheda precedente della finestra
@@ -16221,6 +16414,9 @@ Accesso come {}…
 Signing in to Fastmail…
 Accesso a Fastmail…
 
+Signing in to {}…
+Accesso a {}…
+
 Signs In With
 Accede con
 
@@ -17389,6 +17585,9 @@ Password errata. Riprova:
 That secret is empty in Passwords.
 Il segreto è vuoto in Passwords.
 
+That tab connects the account to Mail and Calendar with its own sign-in.
+Quella scheda collega l’account a Mail e Calendar con un accesso suo.
+
 That's all of them. Press {} to learn your hands.
 Tocchi completati. Premi {} per addestrare il modello sulle tue mani.
 
@@ -17600,11 +17799,17 @@ I backup occupano {} nella destinazione
 The bell's count in:
 Colore del conteggio sulla campana:
 
+The certificate of {} has changed since you trusted it. Trust the new one only if you know why it changed, for example because you renewed it yourself. Otherwise someone may be intercepting the connection.
+Il certificato di {} è cambiato da quando gli hai dato fiducia. Fidati di quello nuovo solo se sai perché è cambiato, per esempio perché l’hai rinnovato tu. Altrimenti qualcuno potrebbe intercettare la connessione.
+
 The change couldn’t be made: {}.
 Impossibile applicare la modifica: {}.
 
 The change’s result is unknown. Check the agent before trying again.
 L’esito della modifica è sconosciuto. Controlla l’agente prima di riprovare.
+
+The charge limit is no longer available.
+Il limite di carica non è più disponibile.
 
 The clipboard holds no file or picture to attach.
 Gli appunti non contengono alcun file né immagine da allegare.
@@ -19218,6 +19423,12 @@ Fidati della cartella
 Trust Folder and Repository
 Fidati della cartella e del repository
 
+Trust This Certificate
+Fidati di questo certificato
+
+Trust This Certificate?
+Fidarsi di questo certificato?
+
 Trust This Host
 Fidati di questo host
 
@@ -19253,6 +19464,9 @@ Riprova quando il servizio cassaforte sarà in esecuzione sull’host.
 
 Trying each setting on it: {} of {}…
 Prova delle impostazioni: {} di {}…
+
+Trying the usual server names at {}…
+Prova dei nomi di server consueti su {}…
 
 Tuned for {}
 Ottimizzato per {}
@@ -19371,11 +19585,20 @@ Scrivi in tutti i riquadri
 Type the PIN for “{}” (often 0000).
 Inserisci il PIN di “{}” (spesso è 0000).
 
+Type the account’s password.
+Digita la password dell’account.
+
 Type the code “{}” shows on its screen.
 Inserisci il codice che appare sullo schermo di “{}”.
 
 Type the go-ahead in its terminal
 Scrivi il tuo via libera nel suo terminale
+
+Type the incoming server.
+Digita il server in entrata.
+
+Type the incoming server’s port.
+Digita la porta del server in entrata.
 
 Type the key to press after {}. Esc leaves it as it is.
 Premi il tasto da premere dopo {}. Esc lascia tutto com'è.
@@ -19386,6 +19609,12 @@ Premi i tasti. Esc annulla, ⌫ rimuove l’abbreviazione.
 Type the keys…
 Premi i tasti…
 
+Type the outgoing server.
+Digita il server in uscita.
+
+Type the outgoing server’s port.
+Digita la porta del server in uscita.
+
 Type the passkey shown by “{}”.
 Inserisci il codice di abbinamento mostrato da “{}”.
 
@@ -19394,6 +19623,15 @@ Inserisci la password da usare per aprirlo.
 
 Type the repository’s address.
 Digita l’indirizzo del repository.
+
+Type the user name the incoming server takes.
+Digita il nome utente che il server in entrata si aspetta.
+
+Type the whole address.
+Digita l’indirizzo completo.
+
+Type them below. Your provider’s help pages list them.
+Digitali qui sotto. Le pagine di aiuto del tuo provider li elencano.
 
 Type this
 Scrivi questo testo
@@ -19569,6 +19807,9 @@ L’app può variare la durata. Sotto il puntatore il banner resta.
 Unlock Olo Passwords, or add a key to it that root on {} accepts.
 Sblocca Olo Passwords oppure aggiungivi una chiave accettata da root su {}.
 
+Unlock Passwords and try again.
+Sblocca Passwords e riprova.
+
 Unlock Terminal
 Sblocca terminale
 
@@ -19619,6 +19860,9 @@ Fino a domani
 
 Until Turned Off
 Fino alla disattivazione
+
+Until it does, Mail can’t read this account.
+Fino ad allora Mail non può leggere questo account.
 
 Until this finishes, {} stays stopped.
 Finché non termina, {} resta fermo.
@@ -20043,6 +20287,9 @@ Usa come:
 Use login user in place
 Usa direttamente l’utente di accesso
 
+Use port 993, where servers take IMAP over TLS from the start.
+Usa la porta 993, dove i server accettano IMAP su TLS fin dall’inizio.
+
 Use the Usual Order
 Usa l’ordine abituale
 
@@ -20063,6 +20310,9 @@ Usa:
 
 User
 Utente
+
+User name:
+Nome utente:
 
 User {}, over SSH
 Utente {}, tramite SSH
@@ -20102,6 +20352,9 @@ VPN
 
 VT engine:
 Motore VT:
+
+Valid until
+Valido fino al
 
 Validate Fully…
 Verifica integrale…
@@ -21196,6 +21449,12 @@ Il tuo archivio di password non ha elementi o non è sbloccato.
 Your phone’s calls, messages and one-time codes.
 Chiamate, messaggi e codici monouso del tuo telefono.
 
+Your provider’s help pages name it. It often starts with “imap.”
+Le pagine di aiuto del tuo provider lo indicano. Spesso inizia con “imap.”
+
+Your provider’s help pages name it. It often starts with “smtp.”
+Le pagine di aiuto del tuo provider lo indicano. Spesso inizia con “smtp.”
+
 Your repositories
 I tuoi repository
 
@@ -21536,6 +21795,9 @@ modificato da {} {}
 
 changed {}
 modificato {}
+
+charging
+in carica
 
 charging, full in {}
 in carica, completa tra {}
@@ -22500,6 +22762,9 @@ l’account connesso
 the account’s
 dell’account
 
+the account’s password or an app password
+la password dell’account o una password per l’app
+
 the agent didn’t start: {}
 l’agente non si è avviato: {}
 
@@ -22777,6 +23042,9 @@ scrive nel terminale di {}
 unassigned
 non assegnato
 
+unchanged: the one in the keyring
+invariata: quella nel portachiavi
+
 under a minute
 meno di un minuto
 
@@ -22864,6 +23132,9 @@ in attesa dell’agente principale
 
 waiting for {}
 in attesa di {}
+
+web app
+app web
 
 website
 sito web
@@ -23634,6 +23905,9 @@ Impostazioni {}…
 {} accounts
 {} account
 
+{} accounts are set up on the {} tab.
+Gli account {} si configurano nella scheda {}.
+
 {} added a reminder for {}: {}
 {} ha aggiunto un promemoria per {}: {}
 
@@ -23796,6 +24070,9 @@ Impossibile trovare {}: {}
 {} couldn’t be cloned: {}
 Impossibile clonare {}: {}
 
+{} couldn’t be found. Check the server’s name.
+{} non è stato trovato. Controlla il nome del server.
+
 {} couldn’t be put back in the Trash. Look in “{}”.
 Non rimesso nel cestino: {}. Guarda in “{}”.
 
@@ -23850,11 +24127,17 @@ Impossibile scrivere {}: {}
 {} didn’t answer
 {} non ha risposto
 
+{} didn’t answer. Check the port, or try again later.
+{} non ha risposto. Controlla la porta o riprova più tardi.
+
 {} didn’t download: {}
 Download di {} non riuscito: {}
 
 {} didn’t say how its limits stand.
 {} non ha comunicato i propri limiti.
+
+{} didn’t take the user name and password ({}).
+{} non ha accettato il nome utente e la password ({}).
 
 {} different commands, of {} run
 {} comandi diversi su {} eseguiti
@@ -23864,6 +24147,9 @@ Download di {} non riuscito: {}
 
 {} doesn’t hold a JSON object.
 {} non contiene un oggetto JSON.
+
+{} doesn’t offer STARTTLS on this port. Use TLS on port 465 if it has it.
+{} non offre STARTTLS su questa porta. Usa TLS sulla porta 465, se lo supporta.
 
 {} dpi as it comes
 {} dpi di fabbrica
@@ -24246,6 +24532,9 @@ Non verrà più dato a {}.
 {} joined the pool; {} still isn’t signed in.
 {} è entrato nel pool; {} non ha ancora l’accesso.
 
+{} keeps its mail at {}. These are that provider’s servers.
+{} tiene la sua posta presso {}. Questi sono i server di quel provider.
+
 {} kept in {}{}.
 {} conservati in {}{}.
 
@@ -24305,6 +24594,12 @@ minimo {}, ora {}
 
 {} need you
 {} hanno bisogno di te
+
+{} needs a {} sign-in, which Olo doesn’t have yet.
+{} richiede un accesso {}, che Olo non ha ancora.
+
+{} needs an app password for Olo. Make an App Password opens the page where you create one.
+{} richiede una password per l’app per Olo. Crea password per l’app apre la pagina dove crearla.
 
 {} needs full access.
 {} richiede accesso completo.
@@ -24486,6 +24781,9 @@ Profilo {} · {}
 {} read back
 {} riletti
 
+{} remaining
+ancora {}
+
 {} renamed the project “{}” to “{}”
 {} ha rinominato il progetto «{}» in «{}»
 
@@ -24539,6 +24837,9 @@ Selezione: {}, {}
 
 {} shared with this screen
 {} condivisi con questo schermo
+
+{} shows a certificate that your system doesn’t trust. Trust it only if you know the certificate belongs to this server, for example because you run the server yourself.
+{} mostra un certificato di cui il tuo sistema non si fida. Fidati solo se sai che il certificato appartiene a questo server, per esempio perché gestisci tu il server.
 
 {} signs in with the Token Pool, which has no {} account: add one ({}) or choose Its own sign-in.
 {} accede con il Token Pool, che non ha alcun account {}: aggiungine uno («{}») o scegli «Il suo accesso».
@@ -25082,6 +25383,9 @@ Il Token Pool di {} è di un Olo precedente. Aggiornalo per vederlo e gestirlo q
 
 {}’s Token Pool is from an older Olo. Update it to see and manage it here: its accounts stay, and nothing it’s answering is cut.
 Il Token Pool di {} è di un Olo precedente. Aggiornalo per vederlo e gestirlo qui: i suoi account restano, e niente di ciò a cui sta rispondendo viene interrotto.
+
+{}’s certificate isn’t one your system trusts.
+Il tuo sistema non si fida del certificato di {}.
 
 {}’s command is taken off:
 Il comando di {} viene tolto:
@@ -26605,6 +26909,9 @@ Attiva il salvaschermo per usare il blocco con password.
 Display timeout on battery: {}. Plugged in: {}.
 Spegnimento schermo a batteria: {}. Con alimentatore: {}.
 
+Display timeout: {}.
+Spegnimento schermo: {}.
+
 Checking for a presence sensor…
 Ricerca di un sensore di presenza…
 
@@ -28088,6 +28395,12 @@ Gli Schermi agente si aggiorneranno a {} quando gli schermi in esecuzione si fer
 
 Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.
 Impossibile aggiornare gli Schermi agente a {} ({}). Premi “Aggiorna” in Olo Agent Armada per riprovare.
+
+Agent Screens is missing after the update to {}. Choose Set Up Agent Screens in Olo Agent Armada.
+Dopo l’aggiornamento a {} mancano gli Schermi agente. Scegli “Configura schermi agente” in Olo Agent Armada.
+
+Agent Screens is newer than {}. Keep the installed release.
+La versione di Schermi agente è più recente di {}. Mantieni la versione installata.
 
 this release
 questa versione
@@ -29986,3 +30299,426 @@ Lascia vuoto il nome per usare il titolo dell’app.
 
 Couldn’t rename this window.
 Impossibile rinominare questa finestra.
+
+Add a Google, Fastmail or IMAP account to read its mail here.
+Aggiungi un account Google, Fastmail o IMAP per leggerne qui la posta.
+
+TLS
+TLS
+
+STARTTLS
+STARTTLS
+
+None, this computer only
+Nessuna, solo questo computer
+
+{} didn’t take the user name and password.
+{} non ha accettato nome utente e password.
+
+The user name or password has a line break or another control character in it. Type it again.
+Il nome utente o la password contiene un a capo o un altro carattere di controllo. Digitalo di nuovo.
+
+{} isn’t on this computer. Olo uses no security only for a server on this computer.
+{} non è su questo computer. Olo rinuncia alla sicurezza solo per un server su questo computer.
+
+Type the address, then click Continue.
+Digita l’indirizzo, poi fai clic su Continua.
+
+Olo asks the address’s domain for its mail settings, never the whole address. Nothing is sent to the servers until you add the account.
+Olo chiede le impostazioni di posta al dominio dell’indirizzo, mai l’indirizzo intero. Ai server non viene inviato nulla finché non aggiungi l’account.
+
+These servers are at {}, not at your address’s domain.
+Questi server si trovano su {}, non sul dominio del tuo indirizzo.
+
+Add the account only if this is your mail provider. Nothing has been sent to them yet.
+Aggiungi l’account solo se questo è il tuo provider di posta. Finora non è stato inviato loro nulla.
+
+{} isn’t on this computer.
+{} non è su questo computer.
+
+Choose TLS for a server elsewhere. “None” is only for one on this computer.
+Scegli TLS per un server altrove. «Nessuna» è solo per uno su questo computer.
+
+Choose TLS or STARTTLS for a server elsewhere. “None” is only for one on this computer.
+Scegli TLS o STARTTLS per un server altrove. «Nessuna» è solo per uno su questo computer.
+
+Type the password again.
+Digita di nuovo la password.
+
+The address, a server or a user name changed, so Olo doesn’t send the saved password there.
+L’indirizzo, un server o un nome utente è cambiato, quindi Olo non vi invia la password salvata.
+
+{} is set up already.
+{} è già configurato.
+
+Edit that account on the IMAP tab, or type another address.
+Modifica quell’account nella scheda IMAP, o scrivi un altro indirizzo.
+
+Olo couldn’t remove the account. {}
+Olo non è riuscito a rimuovere l’account. {}
+
+The account was changed elsewhere while you edited it.
+L’account è stato modificato altrove mentre lo modificavi.
+
+Close this window and edit the account again.
+Chiudi questa finestra e modifica di nuovo l’account.
+
+The account was changed elsewhere, so Olo didn’t remove it.
+L’account è stato modificato altrove, quindi Olo non l’ha rimosso.
+
+The account is removed, but Olo couldn’t take its password out of the keyring. {}
+L’account è stato rimosso, ma Olo non è riuscito a togliere la sua password dal portachiavi. {}
+
+the account was moved to another server since it was sent
+l’account è stato spostato su un altro server dopo l’invio
+
+A message sent couldn’t be put in Sent: the account was moved to another server since it was sent.
+Un messaggio inviato non è stato messo in Inviati: l’account è stato spostato su un altro server dopo l’invio.
+
+The account is removed, but Olo couldn’t make sure of it on disk. {}
+L’account è stato rimosso, ma Olo non è riuscito ad assicurarlo sul disco. {}
+
+the account was moved to another server
+l’account è stato spostato su un altro server
+
+the account of the message forwarded was saved again since: its attachments can’t go with it
+l’account del messaggio inoltrato è stato salvato di nuovo nel frattempo: i suoi allegati non possono seguirlo
+
+the account was saved again since this was suggested: nothing was sent
+l’account è stato salvato di nuovo da quando è stato suggerito: non è stato inviato nulla
+
+Nothing was deleted: the account was saved again while you were asked.
+Non è stato eliminato nulla: l’account è stato salvato di nuovo mentre ti veniva chiesto.
+
+This account changed. Mail didn’t apply the suggestion.
+Questo account è cambiato. Mail non ha applicato il suggerimento.
+
+Back from snooze
+Promemoria della conversazione posticipata
+
+Swiping
+Gesti di scorrimento
+
+Three fingers:
+Tre dita:
+
+Go back and forward
+Vai indietro e avanti
+
+Switch workspaces
+Cambia spazio di lavoro
+
+Four fingers sideways go back and forward.
+Quattro dita di lato vanno indietro e avanti.
+
+Four fingers sideways switch workspaces.
+Quattro dita di lato cambiano spazio di lavoro.
+
+Three fingers up open the Overview, and down close it.
+Tre dita verso l’alto aprono la panoramica, verso il basso la chiudono.
+
+With no Overview open, three fingers down open the Overview of the application's windows, and up close it.
+Senza alcuna panoramica aperta, tre dita verso il basso aprono la panoramica delle finestre dell’applicazione, verso l’alto la chiudono.
+
+Dragging with three fingers is on, so three-finger swipes do nothing.
+Trascina con tre dita è attivo, quindi scorrere con tre dita non fa nulla.
+
+Dragging with four fingers is on, so four-finger swipes do nothing.
+Trascina con quattro dita è attivo, quindi scorrere con quattro dita non fa nulla.
+
+Natural swiping
+Gesti di scorrimento naturali
+
+Workspaces and pages follow your fingers.
+Spazi di lavoro e pagine seguono le dita.
+
+Fingers to the right bring in the next workspace and go forward.
+Le dita verso destra portano lo spazio di lavoro successivo e vanno avanti.
+
+MCPs & Skills
+MCP e skill
+
+MCP Servers
+Server MCP
+
+Add MCP Server
+Aggiungi server MCP
+
+Edit MCP Server
+Modifica server MCP
+
+Add Server
+Aggiungi server
+
+Remove Server
+Rimuovi server
+
+Add Variable
+Aggiungi variabile
+
+Variable
+Variabile
+
+Arguments
+Argomenti
+
+Header
+Intestazione
+
+Affected projects
+Progetti interessati
+
+Project and Host
+Progetto e host
+
+Scope
+Ambito
+
+Host only
+Solo host
+
+No projects
+Nessun progetto
+
+No matches
+Nessun risultato
+
+No MCP servers
+Nessun server MCP
+
+No skills
+Nessuna skill
+
+Antigravity · Read only
+Antigravity · Sola lettura
+
+Built in
+Integrato
+
+Missing
+Mancante
+
+Conflict
+Conflitto
+
+Disable
+Disattiva
+
+Enable
+Attiva
+
+Needs Sign-In
+Accesso richiesto
+
+No sign-in
+Accesso non disponibile
+
+Timed out
+Tempo scaduto
+
+Unavailable
+Non disponibile
+
+Unsupported
+Non supportato
+
+Untested
+Non provato
+
+Test Connection
+Prova connessione
+
+Sign in with
+Accedi con
+
+Sign-in expired.
+L’accesso è scaduto.
+
+Callback URL
+URL di ritorno
+
+Finish
+Fine
+
+Vault item
+Elemento della cassaforte
+
+Vault field
+Campo della cassaforte
+
+Go to Vault
+Apri cassaforte
+
+Skill
+Skill
+
+Import Skill
+Importa skill
+
+Remove Skill
+Rimuovi skill
+
+Update Skill
+Aggiorna skill
+
+Revision
+Revisione
+
+Installed Files
+File installati
+
+Reload in Running Agents
+Ricarica negli agenti attivi
+
+Armada will ask for the tool list without running any tools.
+Armada chiederà l’elenco degli strumenti senza eseguirli.
+
+Changes apply when agents next start.
+Le modifiche saranno attive al prossimo avvio degli agenti.
+
+Choose a shared Vault field.
+Scegli un campo condiviso della cassaforte.
+
+Choose the folder on the host that contains SKILL.md.
+Scegli la cartella sull’host che contiene SKILL.md.
+
+Claude Code can’t sign in here. Test OAuth in the signed-in program.
+Claude Code non può accedere da qui. Prova OAuth nel programma connesso.
+
+Enter arguments as a JSON array of strings.
+Inserisci gli argomenti come array JSON di stringhe.
+
+Give each variable a different name.
+Usa un nome diverso per ogni variabile.
+
+Remove the installed copies and keep the source folder?
+Rimuovere le copie installate e conservare la cartella di origine?
+
+Remove this server and keep its Vault item?
+Rimuovere il server e conservare il suo elemento nella cassaforte?
+
+Running agents keep their current skills until they restart.
+Gli agenti attivi mantengono le skill attuali fino al riavvio.
+
+Sign in to the server for Codex in your browser, then paste the return URL here.
+Accedi per Codex nel browser e incolla qui l’URL di ritorno.
+
+The server changed. Read it again.
+Il server è cambiato. Ricaricalo.
+
+HTTP
+HTTP
+
+OAuth
+OAuth
+
+stdio
+stdio
+
+Add Server…
+Aggiungi server…
+
+Import Skill…
+Importa skill…
+
+Details…
+Dettagli…
+
+Reload…
+Ricarica…
+
+Files…
+File…
+
+Skills…
+Skill…
+
+Armada won’t overwrite local changes. Check the marked folder.
+Armada non sovrascriverà le modifiche locali. Controlla la cartella contrassegnata.
+
+ASUS Display Key
+Tasto schermo ASUS
+
+Fn+F7 opens Display Preferences
+Fn+F7 apre le preferenze di Schermo
+
+This keyboard sends Super, then P a millisecond later, for its display key. With this on, those two keys that close together open Preferences ▸ Display. A very quick Super+P you press yourself can open it too.
+Questa tastiera invia Super e, un millisecondo dopo, P per il suo tasto schermo. Se è attivo, questi due tasti così ravvicinati aprono Preferenze ▸ Schermo. Anche un Super+P molto rapido premuto da te può aprirla.
+
+Waiting for Passwords…
+In attesa di Passwords…
+
+Waiting for 1Password…
+In attesa di 1Password…
+
+That secret is empty in 1Password.
+Il segreto è vuoto in 1Password.
+
+Sign in to 1Password on this computer, then try again.
+Accedi a 1Password su questo computer, poi riprova.
+
+1Password closed the connection. If it asked whether to allow Weather, choose Allow, then try again.
+1Password ha chiuso la connessione. Se ha chiesto di autorizzare Weather, scegli Consenti e riprova.
+
+Open Weather to read its key from 1Password
+Apri Weather per leggere la chiave da 1Password
+
+A reference looks like op://vault/item/field (1Password’s Copy Secret Reference gives one).
+Un riferimento ha la forma op://vault/item/field. Per ottenerlo, scegli Copia riferimento al segreto in 1Password.
+
+Now: {}, in 1Password.
+Ora: {}, in 1Password.
+
+Use a key already in 1Password
+Usa una chiave già salvata in 1Password
+
+Its secret reference, as 1Password’s Copy Secret Reference gives it. 1Password asks whether to allow Weather.
+Usa il riferimento ottenuto con Copia riferimento al segreto in 1Password. 1Password chiede se autorizzare Weather.
+
+Weather couldn’t find out which password manager is chosen. It tries again in a minute.
+Weather non è riuscito a sapere quale gestore di password è scelto. Riproverà tra un minuto.
+
+That secret wasn’t found in 1Password. Check the reference in File ▸ Data Provider…
+Il segreto non è stato trovato in 1Password. Controlla il riferimento in File ▸ Fornitore dei dati…
+
+Commands
+Comandi
+
+Add Command…
+Aggiungi comando…
+
+Keys:
+Tasti:
+
+Program:
+Programma:
+
+Olo couldn’t read command shortcuts. Check that the desktop is up to date.
+Olo non ha potuto leggere le scorciatoie dei comandi. Verifica che il desktop sia aggiornato.
+
+Olo couldn’t save the change. Check the program and its arguments.
+Olo non ha potuto salvare la modifica. Controlla il programma e i suoi argomenti.
+
+The commands changed. Cancel and open the shortcut again.
+I comandi sono cambiati. Annulla e riapri la scorciatoia.
+
+Olo can’t run this program. Check the name and permissions.
+Olo non può avviare questo programma. Controlla il nome e i permessi.
+
+Enter a program and its arguments. Put quotes around names with spaces.
+Inserisci un programma e i suoi argomenti. Racchiudi tra virgolette i nomi con spazi.
+
+Olo keeps these keys for typing or desktop shortcuts. Choose other keys.
+Olo riserva questi tasti alla scrittura o alle scorciatoie del desktop. Scegline altri.
+
+“{}” already uses these keys. Choose other keys.
+“{}” usa già questi tasti. Scegline altri.
+
+These keys will run this command instead of “{}”.
+Questi tasti eseguiranno il comando al posto di “{}”.
+
+Command shortcuts work in every keyboard profile.
+Le scorciatoie dei comandi funzionano in tutti i profili di tastiera.
+
+Replace Shortcut
+Sostituisci scorciatoia

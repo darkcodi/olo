@@ -294,6 +294,7 @@ fn status_first_preserves_settings_across_upgrade_and_undo() {
         assert!(approved(&peer, cli, &root, &Trusted::new(&root, "ana").0).is_none());
         assert!(approved(&peer, cli, &root, &Trusted::new(&dir, "studio").0).is_none());
         let first = read();
+        settings::verify(cli, &root, &daemon).unwrap();
         let line = &first["statusLine"];
         assert_eq!(line["padding"], 2);
         assert_eq!(line["type"], if cli == CliKind::Claude { "command" } else { "kept" });
@@ -314,6 +315,7 @@ fn status_first_preserves_settings_across_upgrade_and_undo() {
         let mut edited = read();
         edited["statusLine"]["command"] = json!("kim");
         fs::write(&path, edited.to_string()).unwrap();
+        assert_eq!(settings::verify(cli, &root, &daemon), Err(State::SettingsChanged));
         assert_eq!(settings::edit(cli, &root, Some(&daemon)), Err(State::SettingsChanged));
         settings::edit(cli, &root, None).unwrap();
         assert_eq!(read()["statusLine"]["command"], "kim");
@@ -481,7 +483,7 @@ print('{{"groups":[{{"name":"fictional private line","buckets":[{{"id":"studio",
     install_program(&bin, b"1.5.30\n");
     let demand = |t: Target| Arc::new(Demand {
         freshness: Duration::from_secs(60),
-        current: std::sync::Mutex::new(Some(t)), stop: stop.clone(), decisions: mpsc::channel().0,
+        current: std::sync::Mutex::new(Some(t)), stop: stop.clone(), decisions: Box::new(|_| {}),
     });
     let checks = Checks::default();
     assert!(checks.request(t.clone(), demand(t.clone()), Trigger::UnknownCandidate));
@@ -614,7 +616,7 @@ print('{"groups":[{"buckets":[{"id":"studio","remaining_fraction":0.42}]}]}')
 fn caller(freshness: Duration) -> (Arc<Demand>, mpsc::Receiver<std::result::Result<crate::db::quota::Decision, Failure>>) {
     let (send, answers) = mpsc::channel();
     let demand = Arc::new(Demand {
-        freshness, current: std::sync::Mutex::new(Some(target())), stop: Cancel::new().unwrap(), decisions: send,
+        freshness, current: std::sync::Mutex::new(Some(target())), stop: Cancel::new().unwrap(), decisions: Box::new(move |result| { let _ = send.send(result); }),
     });
     (demand, answers)
 }
@@ -863,4 +865,340 @@ fn a_retired_check_cannot_retry_with_the_replacement_program() {
     writeln!(UnixStream::connect(socket).unwrap(), r#"{{"do":"end"}}"#).unwrap();
     peer.join().unwrap();
     assert_eq!(retries.join().unwrap(), 0, "a retired worker requested another lease");
+}
+
+#[test]
+fn a_legacy_or_mismatched_directory_cannot_nominate_a_standby() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pool.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let pool = PoolAt::Named(path);
+    let id = "0000000000000001";
+    let spare = "0000000000000002";
+    let server = thread::spawn(move || {
+        let legacy = json!({"managed":"ok","generation":3,"active":id,"accounts":[
+            {"id":id,"sign_in":1,"revision":2}, {"id":spare,"sign_in":2,"revision":4}
+        ]});
+        let mut saved = legacy.clone();
+        saved["provider"] = "codex".into();
+        saved["revision"] = 1.into();
+        saved["accounts"][0]["disabled"] = false.into();
+        saved["accounts"][1]["disabled"] = true.into();
+        let mut wrong = saved.clone();
+        wrong["provider"] = "agy".into();
+        let mut future = saved.clone();
+        future["revision"] = 2.into();
+        let mut disabled = saved.clone();
+        disabled["active"] = spare.into();
+        for reply in [legacy, wrong, future, disabled, saved] {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(HANG_GUARD)).unwrap();
+            assert_eq!(read_reply(&peer).unwrap(), json!({"do":"native_directory","provider":"codex","revision":1}));
+            writeln!(peer, "{reply}").unwrap();
+        }
+    });
+    for _ in 0..4 {
+        assert!(matches!(pool.directory(CliKind::Codex), Err(Conflict)));
+    }
+    let directory = pool.directory(CliKind::Codex).unwrap();
+    server.join().unwrap();
+    let roster = directory.eligible();
+    assert_eq!(roster.accounts.len(), 1);
+    assert_eq!(roster.active().unwrap().id, id);
+}
+
+#[test]
+fn only_an_unambiguous_roster_can_select_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pool.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let pool = PoolAt::Named(path);
+    let first = "0000000000000001";
+    let second = "0000000000000002";
+    let saved = json!({"managed":"ok","generation":3,"active":second,"accounts":[
+        {"id":first,"sign_in":1,"revision":2}, {"id":second,"sign_in":2,"revision":4}
+    ]});
+    let mut duplicate = saved.clone();
+    duplicate["accounts"][0]["id"] = second.into();
+    let mut missing = saved.clone();
+    missing["active"] = "0000000000000003".into();
+    let mut stale = saved.clone();
+    stale["accounts"][1]["revision"] = 1.into();
+    let server = thread::spawn(move || {
+        for reply in [duplicate, missing, stale, saved] {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(HANG_GUARD)).unwrap();
+            assert_eq!(read_reply(&peer).unwrap(), json!({"do":"native_roster","provider":"codex"}));
+            writeln!(peer, "{reply}").unwrap();
+        }
+    });
+    for _ in 0..3 {
+        assert!(matches!(pool.roster(CliKind::Codex), Err(Conflict)));
+    }
+    let roster = pool.roster(CliKind::Codex).unwrap();
+    server.join().unwrap();
+    assert_eq!(roster.accounts[0].id, first);
+    let active = roster.active().unwrap();
+    assert_eq!((active.id.as_str(), active.sign_in, active.revision), (second, 2, 4));
+}
+
+#[test]
+fn a_refused_update_returns_the_same_writer_to_the_running_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stream, mut peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    let host = stream.try_clone().unwrap();
+    let writer = thread::spawn(move || {
+        let mut command = [0u8; 1];
+        let mut commands = Vec::new();
+        loop {
+            peer.read_exact(&mut command).unwrap();
+            commands.push(command[0]);
+            writeln!(peer, r#"{{"managed":"ok"}}"#).unwrap();
+            if command[0] == b'F' {
+                return commands;
+            }
+        }
+    });
+    let (events, rx) = mpsc::channel();
+    let session = Session::observe(stream, CliKind::Codex, dir.path().into(), Cancel::new().unwrap(), move |event| {
+        events.send(event).unwrap();
+    }, || Ok(vec![])).unwrap();
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), Saved);
+    let parked = session.park().unwrap();
+    let mut wrong = parked.lend().unwrap();
+    wrong.inode ^= 1;
+    // SAFETY: this is the test's duplicate socket. A mismatched receipt
+    // must leave the descriptor in the parked writer.
+    assert!(unsafe { wrong.take(&host) }.is_err());
+    assert!(parked.stream.peer_addr().is_ok());
+    drop(parked);
+    session.finish().unwrap();
+    assert_eq!(writer.join().unwrap(), b"SSF");
+}
+
+#[test]
+fn only_the_named_managed_claude_record_confirms_a_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::of(dir.path(), "/studio", &Default::default(), dir.path());
+    let personal = store.claude_transcript("/studio", "kim");
+    store.managed(CliKind::Claude, &dir.path().join("managed"));
+    let record = store.claude_transcript("/studio", "kim");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let confirmed = |path: &Path| store.claude_recorded("/studio", "kim", path.to_str().unwrap());
+    for partial in ["", "{\"sessionId\":\"kim\"}", "{\"sessionId\":\"sam\"}\n", "{\"sessionId\":\"kim\"}\n{\"sessionId\":\"sam\"}\n"] {
+        fs::write(&record, partial).unwrap();
+        assert!(!confirmed(&record));
+    }
+    fs::write(&record, "{\"sessionId\":\"kim\"}\n").unwrap();
+    assert!(!confirmed(&personal));
+    assert!(confirmed(&record));
+}
+
+#[test]
+#[ignore = "live: test inheritable sockets only in a private child"]
+fn an_update_waits_for_the_pending_write_and_keeps_the_lease_open() {
+    let Some(_root) = private("an_update_waits_for_the_pending_write_and_keeps_the_lease_open") else { return };
+    use std::os::fd::IntoRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    let (stream, mut peer) = UnixStream::pair().unwrap();
+    let host = stream.try_clone().unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    peer.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    let (arrived, writing) = mpsc::channel();
+    let (release, barrier) = mpsc::channel();
+    let writer = thread::spawn(move || {
+        let mut command = [0u8; 1];
+        for (i, &expected) in b"SSSSSF".iter().enumerate() {
+            peer.read_exact(&mut command).unwrap();
+            assert_eq!(command, [expected]);
+            if i == 0 {
+                arrived.send(()).unwrap();
+                barrier.recv_timeout(HANG_GUARD).unwrap();
+            }
+            writeln!(peer, r#"{{"managed":"ok"}}"#).unwrap();
+        }
+    });
+    let observe = |stream| Session::observe(stream, CliKind::Codex, dir.path().into(), Cancel::new().unwrap(), |_| {}, || Ok(vec![])).unwrap();
+    let old = observe(stream);
+    writing.recv_timeout(HANG_GUARD).unwrap();
+    assert!(old.events.try_send(Event::Files).is_ok());
+    let (reply, parked) = mpsc::channel();
+    assert!(old.events.try_send(Event::Park(reply)).is_ok(), "a file event blocked the update");
+    release.send(()).unwrap();
+    let parked = parked.recv_timeout(HANG_GUARD).unwrap().unwrap();
+    let inherit = |parked: &Parked| {
+        let plan = parked.lend().unwrap();
+        // SAFETY: the parked stream owns this descriptor through both calls.
+        let flags = || unsafe { libc::fcntl(plan.fd, libc::F_GETFD) };
+        assert_eq!(flags(), libc::FD_CLOEXEC, "a launch during update would inherit the writer");
+        parked.inherit().unwrap();
+        assert_eq!(flags(), 0);
+        plan
+    };
+    // A failed exec drops the duplicate. The old writer can save again.
+    inherit(&parked);
+    drop(parked);
+    let parked = old.park().unwrap();
+    let plan = inherit(&parked);
+    drop(old.watch);
+    drop(old.events);
+    let Parked { stream, _resume } = parked;
+    let fd = stream.into_raw_fd();
+    assert_eq!(fd, plan.fd);
+    drop(_resume);
+    assert_eq!(old.worker.join().unwrap(), Err(Uncertain));
+    // SAFETY: the test just gave ownership of this socket to the plan.
+    let inherited = unsafe { plan.take(&host) }.unwrap();
+    let new = observe(inherited);
+    new.finish().unwrap();
+    writer.join().unwrap();
+}
+
+#[test]
+fn a_managed_restart_can_resume_only_a_verified_conversation_in_its_own_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("managed");
+    let home = dir.path().join("home");
+    let mut store = Store::of(&home, "/studio", &Default::default(), dir.path());
+    let cli = CliKind::Codex;
+    store.managed(cli, &root);
+    let sessions = store.codex_sessions().join("2026/12/14");
+    fs::create_dir_all(&sessions).unwrap();
+    let record = sessions.join("rollout-2026-12-14-kim.jsonl");
+    let verified = || crate::conversations::managed_record(cli, &store, "/studio", "kim");
+    assert!(!verified());
+    for (id, cwd, matches) in [("kim", "/garden", false), ("sam", "/studio", false), ("kim", "/studio", true)] {
+        let header = json!({"type":"session_meta", "payload":{"id":id, "cwd":cwd}});
+        fs::write(&record, format!("{header}\n")).unwrap();
+        assert_eq!(verified(), matches);
+    }
+    fs::copy(&record, sessions.join("rollout-older-kim.jsonl")).unwrap();
+    assert!(!verified());
+    let mut config = config(dir.path());
+    config.argv.splice(1..1, ["resume".into(), "kim".into()]);
+    let restart = |cfg: &mut PtySpawnConfig, session| bind(cli, &root, cfg, &home, None, session);
+    assert_eq!(restart(&mut config.clone(), None), Err(Override));
+    assert_eq!(restart(&mut config.clone(), Some("sam")), Err(Override));
+    let mut twice = config.clone();
+    twice.argv.extend(["resume".into(), "kim".into()]);
+    assert_eq!(restart(&mut twice, Some("kim")), Err(Override));
+    assert_eq!(restart(&mut config, Some("kim")), Ok(()));
+    assert!(!config.allow_token_pool);
+    assert_eq!(config.env["CODEX_HOME"], root.to_str().unwrap());
+}
+
+impl Session {
+    pub(crate) fn for_update_test(stream: UnixStream, root: &Path) -> Self {
+        Self::observe(stream, CliKind::Codex, root.to_owned(), Cancel::new().unwrap(), |_| {}, || Ok(vec![])).unwrap()
+    }
+}
+
+#[test]
+#[ignore = "live: a private program changes the shape of its reply"]
+fn an_unreadable_version_waits_for_an_upgrade_before_trying_again() {
+    let Some(dir) = private("an_unreadable_version_waits_for_an_upgrade_before_trying_again") else { return };
+    let (engine, bin, socket) = check_fixture(&dir);
+    let (checks, peer) = quota_peer(&socket, Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    fs::write(dir.join("pool.accounts"), "fixture").unwrap();
+    assert!(engine.admit_program(CliKind::Antigravity).is_err());
+    let request = || {
+        let (demand, answers) = caller(Duration::from_secs(60));
+        engine.request_quota(demand, Trigger::Missing);
+        answers
+    };
+    let script = dir.join("worker.py");
+    let good = fs::read(&script).unwrap();
+    fs::write(&script, "print('unexpected banner')\n").unwrap();
+    install_program(&bin, b"1.5.31\n");
+    let failed = request();
+    finish_check(checks.recv_timeout(HANG_GUARD).unwrap(), &dir, &target().account, || {});
+    let output = Some(Failure::Output([1, 5, 31]));
+    assert_eq!(failed.recv_timeout(HANG_GUARD).unwrap().err(), output);
+    fs::write(script, good).unwrap();
+    install_program(&bin, b"1.5.31\n");
+    assert_eq!(request().recv_timeout(HANG_GUARD).unwrap().err(), output);
+    assert!(checks.try_recv().is_err());
+    install_program(&bin, b"1.5.32\n");
+    let fresh = request();
+    finish_check(checks.recv_timeout(HANG_GUARD).unwrap(), &dir, &target().account, || {});
+    assert_eq!(fresh.recv_timeout(HANG_GUARD).unwrap().unwrap().lowest.unwrap().remaining, 42.);
+    writeln!(UnixStream::connect(socket).unwrap(), r#"{{"do":"end"}}"#).unwrap();
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_switch_needs_preflight_and_an_exact_reopened_roster() {
+    use crate::db::handoff::change::Switch;
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("pool.sock");
+    let peer = UnixListener::bind(&socket).unwrap();
+    let pool = PoolAt::Named(socket);
+    let version = |id: &str| Version { id: id.into(), revision: 3, sign_in: 2 };
+    let change = Switch { operation: "0000000000000001".into(), from: version("000000000000000a"), to: version("000000000000000b") };
+    let cli = CliKind::Claude;
+    let manager = std::thread::spawn(move || {
+        for attempt in 0..4 {
+            let (mut stream, _) = peer.accept().unwrap();
+            stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["do"], "native_switch");
+            assert_eq!(request["change"]["from"]["revision"], 3);
+            assert_eq!(request["change"]["operation"], "0000000000000001");
+            if attempt < 2 {
+                writeln!(stream, "{}", json!({"managed":"staged"})).unwrap();
+                let mut command = [0];
+                if attempt == 0 {
+                    assert_eq!(stream.read(&mut command).unwrap(), 0);
+                    continue;
+                }
+                stream.read_exact(&mut command).unwrap();
+                assert_eq!(command, *b"P");
+                // Drop the connection after publication. A retry must
+                // confirm that operation without repeating the publish.
+                continue;
+            }
+            writeln!(stream, "{}", json!({"managed":"ok"})).unwrap();
+            drop(stream);
+            let (mut stream, _) = peer.accept().unwrap();
+            stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["do"], "native_roster");
+            writeln!(stream, "{}", json!({"managed":"ok","generation":5,"active":"000000000000000b",
+                "accounts":[{"id":"000000000000000b","revision":3,"sign_in": if attempt == 2 {3} else {2}}]})).unwrap();
+        }
+    });
+    for attempt in 0..4 {
+        let result = pool.switch_native(cli, 4, &change, temp.path(), |root| {
+            assert!(root.ends_with("5-000000000000000b"));
+            if attempt == 0 { Err(State::SettingsChanged) } else { Ok(()) }
+        }, |stream| {
+            assert_eq!(attempt, 1);
+            stream.write_all(b"P").map_err(|_| Retry)
+        });
+        assert_eq!(result, [Err(State::SettingsChanged), Err(Retry), Err(Conflict), Ok(())][attempt]);
+    }
+    manager.join().unwrap();
+}
+
+#[test]
+fn an_unrelated_private_process_does_not_block_a_mode_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cmdline");
+    let program = fs::metadata(dir.path()).unwrap();
+    let check = |kind: io::ErrorKind| matches_client(dir.path(), CliKind::Codex, &program, Err(kind.into()));
+    fs::write(&path, b"/usr/bin/private-agent\0codex\0").unwrap();
+    assert!(!check(io::ErrorKind::PermissionDenied).unwrap());
+    fs::write(&path, b"/fictional/bin/codex\0--version\0").unwrap();
+    assert!(check(io::ErrorKind::PermissionDenied).unwrap());
+    assert_eq!(check(io::ErrorKind::InvalidData).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(check(io::ErrorKind::PermissionDenied).is_err());
 }

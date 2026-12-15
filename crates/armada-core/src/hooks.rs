@@ -103,6 +103,8 @@ pub fn agent_rules(state: &std::path::Path, agent_id: &str, cli: CliKind, lead: 
         rules
     }
 }
+pub(super) const ACCOUNT_RULE: &str = "\nWhen Account Pool asks you to pause, run `oa ack-drain`. Finish the turn with three lines. Put Handoff on the first line. Start the next two lines with Work so far: and Next steps: and describe each in your own words. If the work is complete, write Nothing remains. as the next step.";
+
 /// What a project's lead is told with its rules, by every harness's road: another
 /// project's lead may write to it, and it to that one (`access::may_tell_across`), a peer
 /// and never its lead.
@@ -698,7 +700,9 @@ impl ArmadaEngine {
                 // (One answer, joined: where its messages come from, then its rules, there
                 // being no sandbox. Both inside Claude Code's 10,000 characters: see
                 // `session_start_words`.)
-                Some(json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": session_start_words(&me.manifest, &self.state_dir, &me.agent_id, self.is_handle_tree_lead(&me.manifest.tree_id, &me.manifest.handle)) } }).to_string())
+                let mut words = session_start_words(&me.manifest, &self.state_dir, &me.agent_id, self.is_handle_tree_lead(&me.manifest.tree_id, &me.manifest.handle));
+                if self.managed_launch(me.manifest.cli) { words.push_str(ACCOUNT_RULE); }
+                Some(json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": words } }).to_string())
             }
             "PostToolUse" if subagent => {
                 if let Err(error) = self.db.note_inbox_deferral(&key.0, &key.1, olo_armada_proto::KeptBecause::SubagentHook) {
@@ -859,7 +863,12 @@ impl ArmadaEngine {
         let Some(me) = self.resolve_caller_agent(caller)? else {
             return Err(("forbidden".into(), "a hook speaks for the agent whose run it is in: a person sends none".into()));
         };
-        Ok(ResponseData::HookAnswer { stdout: self.agent_hook(&me, harness, report, super::follow::sender_of(caller)) })
+        let sender = super::follow::sender_of(caller);
+        let stdout = self.agent_hook(&me, harness, report, sender);
+        if harness == CliKind::Claude && report["hook_event_name"] == "StopFailure" && self.ownership.programs.get().is_some() {
+            self.account_failure(caller, &me, report);
+        }
+        Ok(ResponseData::HookAnswer { stdout })
     }
 
     /// The answer to Claude Code's waiting hook, `Request::AgentHookWait`, once it is no
@@ -1035,6 +1044,7 @@ impl ArmadaEngine {
                 now.lineage.transcript_path = Some(record.clone());
             }
         });
+        self.account_conversation(me);
     }
 
     /// `text`, a prompt the daemon is about to type into run `key`, agent `agent_id`'s (what
@@ -1049,7 +1059,9 @@ impl ArmadaEngine {
         if !self.with_run(key, |m| std::mem::take(&mut m.rules_due)) {
             return (text, false);
         }
-        (format!("{}\n\n{text}", rules_given(&self.state_dir, agent, self.is_handle_tree_lead(&key.0, &key.1))), true)
+        let mut rules = rules_given(&self.state_dir, agent, self.is_handle_tree_lead(&key.0, &key.1));
+        if self.managed_launch(agent.manifest.cli) { rules.push_str(ACCOUNT_RULE); }
+        (format!("{rules}\n\n{text}"), true)
     }
 
     /// The rules taken by [`Self::with_rules_due`] are due again in run `key`: what carried
@@ -1070,7 +1082,7 @@ impl ArmadaEngine {
         let transcript = report
             .get("transcript_path")
             .and_then(Value::as_str)
-            .filter(|p| p.len() <= 4096 && std::path::Path::new(p).starts_with(self.home_dir.join(".claude/projects")) && p.ends_with(&format!("/{id}.jsonl")) && !p.contains("/../"));
+            .filter(|p| p.len() <= 4096 && std::path::Path::new(p).starts_with(self.store_of(&me.manifest).claude_projects()) && p.ends_with(&format!("/{id}.jsonl")) && !p.contains("/../"));
         let new_path = me.lineage.transcript_path.is_none() && transcript.is_some();
         // (Begun: a turn's hook, or a transcript on disk. Claude Code's `SessionStart` comes
         // before it has written one, which it does at its first turn: a run stopped before
@@ -1088,6 +1100,7 @@ impl ArmadaEngine {
                 }
             }
         });
+        self.account_conversation(me);
     }
 
     /// Whether `input` (a Read's) names exactly the whole text of one of `me`'s messages,

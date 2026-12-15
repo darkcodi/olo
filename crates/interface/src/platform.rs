@@ -62,6 +62,22 @@ pub(crate) fn note_protocol_error(what: String) {
     *PROTOCOL_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(what);
 }
 
+/// Olo: whether touchpad swipes go with the fingers (the desktop's
+/// natural swiping, `TouchpadSettings::natural_swipe`, which the kit
+/// follows): fingers to the right go Back then, to the left otherwise.
+static NATURAL_SWIPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Olo: swipes go with the fingers, or the other way (see
+/// [`NATURAL_SWIPING`]).
+pub fn set_natural_swiping(on: bool) {
+    NATURAL_SWIPING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn natural_swiping() -> bool {
+    NATURAL_SWIPING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the GPU device was lost (a driver reset): nothing more can be
 /// drawn with it, and the program starts again with its state.
 pub fn gpu_device_lost() -> bool {
@@ -125,6 +141,13 @@ pub trait PlatformDisplay: Send + Sync + Debug {
     /// Olo: its name (the output's connector, "DP-1"), if it says.
     fn name(&self) -> Option<String> {
         None
+    }
+
+    /// Olo: a number given as this connection first heard of the
+    /// display, never given again (0 where none is kept). A display
+    /// unplugged and plugged back in under the same name is a new one.
+    fn arrival(&self) -> u64 {
+        0
     }
 
     /// Get the default bounds for this display to place a window

@@ -129,6 +129,8 @@ impl Recents {
 struct Shared {
     /// Applications, preference panels and settings.
     fixed: Arc<Vec<Item>>,
+    /// The language Olo's names in `fixed` are in.
+    fixed_in: &'static str,
     recents: Arc<Mutex<Recents>>,
     /// The model ranking what's typed, and what it knows of the choices.
     ranker: Arc<Mutex<model::Ranker>>,
@@ -179,9 +181,15 @@ impl Hub {
             return;
         }
         self.opening = true;
+        // (Olo's names in another language since the applications were
+        // listed: listed again.)
+        let relist = self.shared.fixed_in != olo_kit::words::current().code;
         // Learn which window is in front before taking the keyboard from it.
         let proxy = olo_kit::proxy();
         let _ = std::thread::Builder::new().name("palette-context".into()).spawn(move || {
+            if relist {
+                proxy.send(sources::found_fixed());
+            }
             let (front, items) = sources::context();
             let front = front.map(Arc::new);
             proxy.send(Found::Context { front: front.clone(), items });
@@ -303,8 +311,9 @@ impl Hub {
         };
         let Ok(found) = message.downcast::<Found>() else { return };
         match *found {
-            Found::Fixed(items) => {
+            Found::Fixed(items, language) => {
                 self.shared.fixed = Arc::new(items);
+                self.shared.fixed_in = language;
                 if let Some(w) = self.showing() {
                     w.messenger().send(Msg::Fixed(self.shared.fixed.clone()));
                 }
@@ -510,6 +519,7 @@ impl Palette {
             answer: None,
             geo: Geo::default(),
         };
+        sources::label_windows(&mut p.context, &p.fixed);
         p.refresh();
         p
     }
@@ -598,14 +608,14 @@ impl Palette {
             let typed = query.trim().to_lowercase();
             let front_app = self.front.as_ref().map(|f| f.app_id.clone()).unwrap_or_default();
             let now = model::Now::new(Recents::now(), &typed, &front_app);
-            let open: std::collections::HashSet<&str> = self.context.iter().chain(self.fixed.iter()).filter(|i| i.kind == Kind::Window).map(|i| i.subtitle.as_str()).collect();
+            let open = sources::open_apps(self.context.iter().chain(self.fixed.iter()));
             let ranker = self.ranker.lock().unwrap_or_else(|e| e.into_inner());
             let ranker = &*ranker;
             let mut rows: Vec<[f32; model::F]> = Vec::new();
             let by_model = |found: &[(&Item, i32)]| -> Vec<i32> {
                 rows = found
                     .iter()
-                    .map(|(item, s)| ranker.features(item, *s, words.len(), item.kind == Kind::Window || (item.kind == Kind::Application && open.contains(item.title.as_str())), &now))
+                    .map(|(item, s)| ranker.features(item, *s, words.len(), open(item), &now))
                     .collect();
                 ranker.scores(&rows).iter().map(|v| (v * 100.0).round() as i32).collect()
             };
@@ -1112,7 +1122,10 @@ impl View for Palette {
 
     fn message(&mut self, message: Msg, cx: &mut Cx<Self>) {
         match message {
-            Msg::Fixed(items) => self.fixed = items,
+            Msg::Fixed(items) => {
+                self.fixed = items;
+                sources::label_windows(&mut self.context, &self.fixed);
+            }
             Msg::Found(Found::Menus(items)) => self.menus = items,
             Msg::Found(Found::Files(n, items)) if n == self.asked => self.files = items,
             Msg::Found(Found::Passwords(n, version, items)) if n == self.asked && self.password_version == Some(version) && self.shared.workers.search.current() == Some(version) => {
@@ -1355,14 +1368,15 @@ fn main() {
         instance::listen(APP_ID, olo_kit::proxy());
         let proxy = olo_kit::proxy();
         let _ = std::thread::Builder::new().name("palette-fixed".into()).spawn(move || {
-            proxy.send(Found::Fixed(sources::fixed()));
+            proxy.send(sources::found_fixed());
             // Applications installed or removed: listed again at once.
-            if let Some(w) = olo_kit::watch::watch(olo_xdg::desktop_entry::app_dirs(), move |_| proxy.send(Found::Fixed(sources::fixed()))) {
+            if let Some(w) = olo_kit::watch::watch(olo_xdg::desktop_entry::app_dirs(), move |_| proxy.send(sources::found_fixed())) {
                 std::mem::forget(w);
             }
         });
         let shared = Shared {
             fixed: Arc::default(),
+            fixed_in: "",
             recents: Arc::new(Mutex::new(Recents::load())),
             ranker: Arc::new(Mutex::new(model::Ranker::load())),
             tuning: Arc::default(),

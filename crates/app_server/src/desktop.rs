@@ -8,6 +8,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use olo_protocol::shortcuts::CommandShortcut;
 use olo_protocol::{Event, NightLightMode, OutputConfig, OutputInfo, Settings, ThemePreference, WindowInfo};
 use olo_theme::ThemeMode;
 use smithay::{
@@ -426,6 +427,162 @@ pub fn config_path() -> PathBuf {
     base.join("olo").join("app_server.json")
 }
 
+/// Where the person's command shortcuts are kept, read and written by
+/// app_server alone: `commands.json` beside the default `app_server.json`,
+/// or, for a settings file named by `OLO_APP_SERVER_SETTINGS` (each named
+/// Agent Screen has its own, `NAME-settings.json`), a sibling of that
+/// file's own name (`NAME-settings.commands.json`), so no two servers
+/// share one.
+pub fn commands_path() -> PathBuf {
+    let settings = config_path();
+    if std::env::var_os("OLO_APP_SERVER_SETTINGS").is_none() {
+        return settings.with_file_name("commands.json");
+    }
+    let stem = settings.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    settings.with_file_name(format!("{stem}.commands.json"))
+}
+
+/// The login screen's session (`olo-session --greeter`, which says so in
+/// `OLO_GREETER`): no command shortcuts are read or started in it.
+pub fn greeter_session() -> bool {
+    static GREETER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GREETER.get_or_init(|| std::env::var_os("OLO_GREETER").is_some())
+}
+
+/// The person's command shortcuts. Only when `commands.json` doesn't
+/// exist yet are those an earlier build kept in the settings
+/// (`keyboard.commands`) taken from there and saved apart. A file that
+/// exists but can't be read or parsed gives none, and the settings' copy
+/// is never read again once the file exists, even empty.
+pub fn load_commands() -> Vec<CommandShortcut> {
+    if greeter_session() {
+        return Vec::new();
+    }
+    let path = commands_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+            warn!(line = e.line(), column = e.column(), category = ?e.classify(), "ignoring malformed command shortcuts");
+            Vec::new()
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let earlier: Vec<CommandShortcut> = std::fs::read_to_string(config_path())
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|mut v| v.get_mut("keyboard")?.get_mut("commands").map(serde_json::Value::take))
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            if !earlier.is_empty()
+                && let Err(e) = save_commands(&earlier)
+            {
+                warn!(path = %path.display(), "could not move command shortcuts out of the settings: {e}");
+            }
+            earlier
+        }
+        Err(e) => {
+            warn!(path = %path.display(), "could not read command shortcuts: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// `commands` written to `commands_path`, through a temporary file of
+/// this process's own in the same folder, renamed into place.
+pub(crate) fn save_commands(commands: &[CommandShortcut]) -> std::io::Result<()> {
+    static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = commands_path();
+    let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+    std::fs::create_dir_all(&dir)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let bytes = serde_json::to_vec_pretty(commands)?;
+    for _ in 0..32 {
+        let tmp = dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let written = file.write_all(&bytes).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&tmp, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        return written;
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+#[cfg(test)]
+static COMMANDS_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many command shortcuts' programs app_server has set out to start
+/// (for tests: a count, where waiting for a program that shouldn't start
+/// could only be a guess at how long).
+#[cfg(test)]
+pub fn commands_started() -> u64 {
+    COMMANDS_STARTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Why `command` can't start, for the person and without its
+/// arguments: it can't be split as a shell splits it, or its program
+/// isn't there. `None` when it can.
+pub(crate) fn command_problem(command: &CommandShortcut) -> Option<String> {
+    let Some(argv) = shlex::split(&command.command) else {
+        return Some("its command can't be read. Check its quotes.".into());
+    };
+    let Some(program) = argv.first() else {
+        return Some("it has no program.".into());
+    };
+    let runnable = |p: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    let found = if program.contains('/') {
+        runnable(std::path::Path::new(program))
+    } else {
+        std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| runnable(&dir.join(program))))
+    };
+    (!found).then(|| "its program isn't installed or can't be run.".into())
+}
+
+fn validate_commands(commands: &[CommandShortcut], profile: &olo_protocol::KeyboardProfile) -> Result<(), String> {
+    let mut used = Vec::<olo_protocol::Keys>::new();
+    for c in commands {
+        if let Some(problem) = command_problem(c) {
+            return Err(format!("“{}”: {problem}", c.name));
+        }
+        for k in &c.keys {
+            let keys = k.parse::<olo_protocol::Keys>().map_err(|_| format!("“{}”: unknown shortcut.", c.name))?;
+            if let Some(why) = olo_protocol::shortcuts::refuse_command_keys(&keys, profile) {
+                return Err(format!("“{}”: {k}: {why}", c.name));
+            }
+            if used.iter().any(|other| other.clashes(&keys)) {
+                return Err("Two commands use the same shortcut.".into());
+            }
+            used.push(keys);
+        }
+    }
+    Ok(())
+}
+
+/// The environment a command shortcut's program starts with: the
+/// session's own variables from app_server's, and nothing of app_server's
+/// own (its log level, its graphics drivers' choices, a test's settings).
+pub(crate) fn session_env(wayland_display: Option<&str>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    const KEPT: &[&str] = &[
+        "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "TZ", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+        "XDG_STATE_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "XDG_SESSION_ID", "XDG_SESSION_TYPE", "XDG_SESSION_CLASS", "XDG_SEAT", "XDG_VTNR",
+        "XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
+        // Keep an Agent Screen on its own desktop, browser profile and sound route.
+        "OLO_SCREEN", olo_protocol::SOCKET_ENV, "CHROME_CONFIG_HOME", "PULSE_SERVER",
+    ];
+    let mut env: Vec<_> = std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| KEPT.contains(&k) || k.starts_with("LC_"))).collect();
+    if let Some(socket) = wayland_display {
+        env.push(("WAYLAND_DISPLAY".into(), socket.into()));
+    }
+    env
+}
+
 pub fn load_settings() -> Settings {
     let mut settings = match std::fs::read_to_string(config_path()) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -525,6 +682,10 @@ pub fn update_entry(entry: &mut OutputConfig, config: &OutputConfig) {
     if let Some(m) = &config.mirror {
         entry.mirror = (!m.is_empty()).then(|| m.clone());
     }
+    // (Kept only when off: on is the default.)
+    if let Some(on) = config.enabled {
+        entry.enabled = (!on).then_some(false);
+    }
     // The panel's corrections; Unknown, Unknown and Auto give it back
     // to Olo's own.
     if let Some(s) = config.subpixel {
@@ -589,18 +750,18 @@ fn keep_brightness(settings: &mut Settings, current: &Settings) {
     }
 }
 
-/// Older clients omit the sensor choices in SetSettings. Only
+/// Older clients omit the sensor choices and Off in SetSettings. Only
 /// ConfigureOutput and the brightness controls change them.
 fn keep_sensor_choices(settings: &mut Settings, current: &Settings) {
     for config in settings.display.outputs.values_mut() {
-        (config.auto_rotate, config.auto_brightness, config.light_bias) = (None, None, None);
+        (config.auto_rotate, config.auto_brightness, config.light_bias, config.enabled) = (None, None, None, None);
     }
     for (key, own) in &current.display.outputs {
-        if (own.auto_rotate, own.auto_brightness, own.light_bias) == (None, None, None) {
+        if (own.auto_rotate, own.auto_brightness, own.light_bias, own.enabled) == (None, None, None, None) {
             continue;
         }
         let config = settings.display.outputs.entry(key.clone()).or_default();
-        (config.auto_rotate, config.auto_brightness, config.light_bias) = (own.auto_rotate, own.auto_brightness, own.light_bias);
+        (config.auto_rotate, config.auto_brightness, config.light_bias, config.enabled) = (own.auto_rotate, own.auto_brightness, own.light_bias, own.enabled);
     }
 }
 
@@ -613,6 +774,14 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
     // Mice's natural scrolling, from a client built before it.
     if settings.touchpad.mouse_natural_scroll.is_none() {
         settings.touchpad.mouse_natural_scroll = current.touchpad.mouse_natural_scroll;
+    }
+    // The swipes' fingers and way, each on its own, from a client built
+    // before them (another Preferences pane saved, or Deskbar folding).
+    if settings.touchpad.workspace_swipe.is_none() {
+        settings.touchpad.workspace_swipe = current.touchpad.workspace_swipe;
+    }
+    if settings.touchpad.natural_swipe.is_none() {
+        settings.touchpad.natural_swipe = current.touchpad.natural_swipe;
     }
     if settings.check_for_system_updates.is_none() {
         settings.check_for_system_updates = current.check_for_system_updates;
@@ -642,6 +811,11 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
     // The key that drags windows from anywhere, from a client built before it.
     if settings.keyboard.drag_windows.is_none() {
         settings.keyboard.drag_windows = current.keyboard.drag_windows;
+    }
+    // The ASUS display key, from a client built before it: another
+    // Preferences pane saving the whole settings must not turn it off.
+    if settings.keyboard.asus_display_key.is_none() {
+        settings.keyboard.asus_display_key = current.keyboard.asus_display_key;
     }
     // The pointer's theme, from a client built before it could be chosen.
     let pointer = settings.appearance.pointer.as_deref().unwrap_or_else(|| current.appearance.pointer());
@@ -694,6 +868,18 @@ pub fn display_identity(output: &Output) -> (String, String, String) {
     }
     let p = output.physical_properties();
     (p.make, p.model, p.serial_number)
+}
+
+thread_local! {
+    /// What `spawn_program` was asked to start, in a test: each program
+    /// with its arguments, as one line.
+    static STARTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What `spawn_program` was asked to start since the last call, in a test.
+#[cfg(test)]
+pub(crate) fn started_by_tests() -> Vec<String> {
+    STARTED.take()
 }
 
 /// The order of a display's colour stripes as the kernel had it from the
@@ -1444,7 +1630,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.restore_visible_tab(window);
     }
 
-    /// The overview picks the visible frame. If it shows a bundle,
+    /// Overview and Deskbar pick the visible frame. If it shows a bundle,
     /// leave the keyboard on its panel and the client behind it.
     pub(crate) fn restore_visible_tab(&mut self, window: &WindowElement) {
         self.overview_interrupted();
@@ -1494,7 +1680,23 @@ impl<B: Backend + 'static> AnvilState<B> {
                 self.space.raise_element(w, false);
             }
         }
-        self.restore(&front);
+        // In a mixed group this app can be inside the bundle while
+        // another app has an exposed tab in front. Open the panel before
+        // giving it the keyboard. A hidden group must first rejoin.
+        if let Some(bundle) = self.bundles.of(front.id())
+            && bundle.contains(front.id())
+            && matches!(bundle.target(), crate::shell::bundles::Target::Window(_))
+        {
+            self.overview_interrupted();
+            if self.parked.0.borrow().contains(&front) {
+                self.unpark(&front);
+            }
+            if !self.groups.has(&front) {
+                self.sync_groups();
+            }
+            return self.open_bundle(&front).is_ok();
+        }
+        self.restore_visible_tab(&front);
         true
     }
 
@@ -1712,6 +1914,9 @@ impl<B: Backend + 'static> AnvilState<B> {
             let stack: Vec<WindowElement> = self.space.elements().cloned().collect();
             let home: Vec<(Output, u32)> = self.space.outputs().map(|o| (o.clone(), self.showing(o))).collect();
             let stacks = home.iter().map(|(o, ws)| ((o.name(), *ws), stack.clone())).collect();
+            // A stationary swipe gets no more motion before the lift.
+            // Take it now so it cannot change workspaces after Down.
+            self.swipe_gives_way();
             self.twitch = Some(Twitch { apps, all, rows, displays, on, order, row, index, home, focus, stacks, unhidden: None });
         }
         let Some(t) = self.twitch.as_mut() else { return };
@@ -1721,14 +1926,19 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.twitch_show();
     }
 
-    /// ←/→ (`dx`) along the chosen row, ↑/↓ (`dy`) to the row of the
-    /// workspace above or below, starting at its front-most (on the same
-    /// display, grouped by display, if it has any there).
+    /// Left and Right stay in the row. Up and Down change workspaces,
+    /// preferring a window on the same display. Down on the bottom
+    /// row opens App Overview only when switching between apps.
     pub fn twitch_move(&mut self, dx: i32, dy: i32) {
         let Some(t) = self.twitch.as_mut() else { return };
         if dy != 0 {
             let row = (t.row as i32 + dy).clamp(0, t.rows.len() as i32 - 1) as usize;
             if row == t.row {
+                let chosen = (dy > 0 && t.apps).then(|| t.rows[t.row].1[t.index]);
+                let preview = t.unhidden.as_ref().map(|w| w.id());
+                if let Some(w) = chosen.and_then(|id| self.window_by_id(id)).filter(|w| w.alive()) {
+                    self.twitch_app_overview(w.app_id(), preview);
+                }
                 return;
             }
             let on = |id: &u64| t.on.get(id).copied().unwrap_or(0);
@@ -1925,7 +2135,13 @@ impl<B: Backend + 'static> AnvilState<B> {
     }
 
     /// Start one of our programs in the session, without waiting for it.
+    /// A test starts none: what it would have started is kept for it
+    /// (`started_by_tests`), whatever is installed beside it or on PATH.
     pub fn spawn_program(&self, program: &str, args: &[&str]) {
+        if cfg!(test) {
+            STARTED.with_borrow_mut(|started| started.push(std::iter::once(program).chain(args.iter().copied()).collect::<Vec<_>>().join(" ")));
+            return;
+        }
         // Our programs are installed beside app_server; prefer those (so a
         // dev build starts dev apps), then PATH.
         let Some(path) = olo_xdg::find_program(program) else {
@@ -1947,6 +2163,132 @@ impl<B: Backend + 'static> AnvilState<B> {
                 std::thread::spawn(move || child.wait());
             }
             Err(e) => warn!(program, %e, "could not start"),
+        }
+    }
+
+    /// A program on PATH may live on a slow mount. Check it once on a
+    /// worker and reuse the result when settings or Rescue change.
+    pub(crate) fn check_command_programs(&mut self) {
+        use smithay::reexports::calloop::channel;
+        if self.commands.is_empty() {
+            return;
+        }
+        let rows = self.commands.clone();
+        let (tx, rx) = channel::channel::<Vec<bool>>();
+        if self.handle.insert_source(rx, move |event, _, state| {
+            if let channel::Event::Msg(ready) = event
+                && state.runnable_commands.is_empty()
+                && state.commands.len() == ready.len()
+            {
+                state.runnable_commands = ready;
+                state.rebind_keys();
+                state.chords_changed();
+            }
+        }).is_err() {
+            warn!("could not listen for command shortcuts");
+            return;
+        }
+        if let Err(e) = std::thread::Builder::new().name("check-commands".into()).spawn(move || {
+            let _ = tx.send(rows.iter().map(|c| command_problem(c).is_none()).collect());
+        }) {
+            warn!(%e, "could not check command shortcuts");
+        }
+    }
+
+    pub fn rebind_keys(&mut self) {
+        let mut rows = Vec::new();
+        if self.rescue.is_none() && !greeter_session() {
+            for (command, ready) in self.commands.iter().zip(&self.runnable_commands) {
+                // Keep the row number, even for a missing program.
+                rows.push(if *ready { command.clone() } else { CommandShortcut::default() });
+            }
+        }
+        self.keymap.set_bindings(olo_protocol::shortcuts::bindings_with(&self.settings.keyboard.profile, &rows));
+        self.chord_let_go();
+    }
+
+    /// Keep a single writer. A second client can retry after the first
+    /// gets its reply. A failed save leaves the old bindings in place.
+    pub fn set_commands(&mut self, commands: Vec<CommandShortcut>, conn: std::rc::Rc<crate::ipc::Conn>) -> Result<(), String> {
+        use olo_protocol::Reply;
+        use smithay::reexports::calloop::channel;
+        if greeter_session() {
+            return Err("The login screen has no command shortcuts.".into());
+        }
+        if self.saving_commands {
+            return Err("Another command shortcut is being saved. Try again.".into());
+        }
+        let profile = self.settings.keyboard.profile.clone();
+        let (tx, rx) = channel::channel::<Result<Vec<CommandShortcut>, String>>();
+        let failed = || "The command shortcuts could not be saved.".to_owned();
+        // A successful worker sends a result and then closes. Only the
+        // first event can finish this save or release the next writer.
+        let mut reply = Some(conn);
+        let listener = self.handle.insert_source(rx, move |event, _, state| {
+            let Some(conn) = reply.take() else { return };
+            state.saving_commands = false;
+            let result = match event {
+                channel::Event::Msg(result) => result,
+                channel::Event::Closed => Err(failed()),
+            };
+            match result {
+                Ok(rows) => {
+                    state.runnable_commands = vec![true; rows.len()];
+                    state.commands = rows;
+                    // Bind against the current profile, even if it changed
+                    // while the file was being written.
+                    state.rebind_keys();
+                    state.chords_changed();
+                    conn.send(&Reply::Ok);
+                }
+                Err(message) => conn.send(&Reply::Error { message }),
+            }
+        }).map_err(|_| failed())?;
+        if std::thread::Builder::new().name("save-commands".into()).spawn(move || {
+            let result = validate_commands(&commands, &profile)
+                .and_then(|()| save_commands(&commands).map_err(|_| failed()))
+                .map(|()| commands);
+            let _ = tx.send(result);
+        }).is_err() {
+            self.handle.remove(listener);
+            return Err(failed());
+        }
+        self.saving_commands = true;
+        Ok(())
+    }
+
+    /// Start a program of the person's own (a command shortcut,
+    /// `olo_protocol::CommandShortcut`) in the session, without a shell
+    /// and without waiting for it: `command` split as a shell would. It
+    /// starts on a thread of its own, never the input thread's, in a
+    /// process group of its own, with no input and its output to nobody
+    /// (not app_server's log), in a clean session environment
+    /// (`session_env`), and that thread reaps it when it exits.
+    pub fn spawn_command(&self, name: &str, command: &str) {
+        let Some(argv) = shlex::split(command).filter(|a| !a.is_empty()) else {
+            warn!(name, "a command shortcut's command can't be split");
+            return;
+        };
+        #[cfg(test)]
+        COMMANDS_STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let env = session_env(self.socket_name.as_deref());
+        let name = name.to_owned();
+        let started = std::thread::Builder::new().name("olo-command".into()).spawn(move || {
+            use std::os::unix::process::CommandExt;
+            let mut cmd = std::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..]).env_clear().envs(env).process_group(0);
+            cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            crate::realtime::start_off_kept(&mut cmd);
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let _ = child.wait();
+                }
+                // (The program's name, never its arguments.)
+                Err(e) => warn!(name, %e, "a command shortcut's program could not start"),
+            }
+        });
+        if let Err(e) = started {
+            warn!(%e, "no thread to start a command shortcut on");
         }
     }
 
@@ -1973,6 +2315,9 @@ impl<B: Backend + 'static> AnvilState<B> {
         if self.showing_raw(output) == index {
             return;
         }
+        // (Its slide, if it was sliding, is over: from here it shows the
+        // workspace switched to. A swipe that switches starts it again.)
+        crate::swipe::end_slide(&output.name());
         self.overview_interrupted();
         // Park everything on it, bottom-most first to keep stacking order
         // (not picture in picture: it is on each workspace).
@@ -2106,11 +2451,16 @@ impl<B: Backend + 'static> AnvilState<B> {
         // Undocking while shut must leave a destination for the departing
         // monitor's windows, fullscreen slot and layers.
         if !self.lid_hidden.is_empty() && self.space.outputs().all(|o| o == gone) {
-            if self.mirrors.is_empty() {
+            // The last desktop may still have an outside mirror. A monitor
+            // set to Off is no mirror: it stays off, never given the
+            // windows (a review of #69), and with no mirror the panels
+            // come back.
+            let mirroring: Vec<Output> = self.mirrors.iter().filter(|o| !self.displays_off.contains(o)).cloned().collect();
+            if mirroring.is_empty() {
                 self.restore_panels();
             } else {
-                // The last desktop may still have an outside mirror.
-                for output in std::mem::take(&mut self.mirrors) {
+                for output in mirroring {
+                    self.mirrors.retain(|o| *o != output);
                     crate::render::set_mirror_source(&output, None);
                     crate::shell::map_beside_desktop(&mut self.space, &output);
                 }
@@ -2133,8 +2483,11 @@ impl<B: Backend + 'static> AnvilState<B> {
             // A second monitor can leave before the lid opens. Keep the
             // original panel and workspace through that move, including
             // when the outside monitor goes back to mirroring the panel.
+            // So too for a display switched off: it comes back, and a
+            // second one going off meanwhile isn't the window's home.
             let returning = w.meta().away.borrow().as_ref().is_some_and(|(home, _)| {
                 self.lid_hidden.iter().chain(self.space.outputs()).any(|o| is_internal(&o.name()) && display_key(o) == *home)
+                    || self.displays_off.iter().any(|o| o != gone && display_key(o) == *home)
             });
             if w.meta().moved_on_purpose.replace(false) || !returning {
                 *w.meta().away.borrow_mut() = Some((key.clone(), ws));
@@ -2167,9 +2520,24 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// Move directly to a display that will remain on the desktop. None
     /// of the other panels under the same lid can be a destination.
     pub fn sync_lid_layout(&mut self) {
+        // (A monitor lit only while the panel was dimmed goes back to Off
+        // first: with the lid shut it isn't where the panels' windows go.)
+        if self.lid_closed() {
+            self.remap_mirrors(None);
+        }
         if self.lid_closed() && self.space.outputs().chain(&self.mirrors).any(|o| !is_internal(&o.name())) {
             let panels: Vec<_> = self.space.outputs().chain(&self.mirrors).filter(|o| is_internal(&o.name())).cloned().collect();
             if panels.is_empty() {
+                return;
+            }
+            // Where their windows go, found before anything is changed:
+            // with every monitor set to Off there is none, and the panels
+            // stay as they are (each one set to Off still listed in
+            // Display, and still switched off: a review of #69).
+            // (A monitor mirroring a panel is one: it gets a desktop of its
+            // own below.)
+            let mirrors_a_panel = |o: &Output| crate::render::mirror_source(o).is_some_and(|source| panels.contains(&source));
+            if !self.space.outputs().chain(&self.mirrors).any(|o| !is_internal(&o.name()) && (self.space.output_geometry(o).is_some() || mirrors_a_panel(o))) {
                 return;
             }
             // An outside mirror of a panel needs its own desktop first.
@@ -2205,7 +2573,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         } else {
             return;
         }
-        if !self.remap_mirrors() {
+        if !self.remap_mirrors(None) {
             fixup_positions(&mut self.space, &self.settings.display, self.pointer.current_location());
         }
         // This also moves a stranded pointer. displays_changed returns
@@ -2229,27 +2597,45 @@ impl<B: Backend + 'static> AnvilState<B> {
             self.apply_output_settings(&output);
             self.space.map_output(&output, (0, 0));
         } else {
-            if self.space.output_geometry(&output).is_some() {
-                self.display_leaving(&output);
-            }
-            self.clear_leftover_fullscreen(&output);
-            self.mirrors.retain(|o| *o != output);
-            self.lid_hidden.retain(|o| *o != output);
-            crate::render::set_mirror_source(&output, None);
-            self.space.unmap_output(&output);
-            self.space.refresh();
-            self.move_auto_layers(std::slice::from_ref(&output));
-            if let Some(id) = global.and_then(|g| g.0.borrow_mut().take()) {
-                self.display_handle.remove_global::<Self>(id);
-            }
+            self.test_display_gone(&output);
         }
         info!(output = name, plugged, "test screen plugged in or unplugged");
+        self.displays_settled();
+        Ok(())
+    }
+
+    /// A test screen unplugged, its windows and layers gone to the rest,
+    /// the rest not yet settled (`displays_settled`): several of them
+    /// leave as a whole card or dock does.
+    pub(crate) fn test_display_gone(&mut self, output: &Output) {
+        if self.space.output_geometry(output).is_some() {
+            self.display_leaving(output);
+        }
+        self.clear_leftover_fullscreen(output);
+        self.mirrors.retain(|o| o != output);
+        self.lid_hidden.retain(|o| o != output);
+        crate::render::set_mirror_source(output, None);
+        self.space.unmap_output(output);
+        self.space.refresh();
+        self.move_auto_layers(std::slice::from_ref(output));
+        if let Some(id) = output.user_data().get::<OutputGlobal>().and_then(|g| g.0.borrow_mut().take()) {
+            self.display_handle.remove_global::<Self>(id);
+        }
+    }
+
+    /// After displays came or went (a connector, a whole card or dock, a
+    /// test screen): the rest placed again, mirroring and switching off
+    /// looked at again (a panel set to Off lights if nothing else is
+    /// lit), the main display followed, and windows back home. One way
+    /// for every path: a whole display adapter's removal skipped the
+    /// mirroring step, and a panel set to Off stayed dark with no
+    /// monitor left (a review of #69).
+    pub fn displays_settled(&mut self) {
         let pointer = self.pointer.current_location();
         crate::shell::fixup_positions(&mut self.space, &self.settings.display, pointer);
         self.apply_mirroring();
         self.follow_main_output();
         self.displays_changed();
-        Ok(())
     }
 
     /// Windows whose display was unplugged (`display_leaving`) back on it
@@ -2384,6 +2770,8 @@ impl<B: Backend + 'static> AnvilState<B> {
                     rotation,
                     main: main.as_ref() == Some(o),
                     mirror_of: source.map(|s| s.name()),
+                    off: self.displays_off.contains(o),
+                    dark: self.dark_anyway(o),
                     // (In HDR: where SDR's white is, `power::sdr_level`.)
                     brightness: if crate::power::in_hdr(o) { Some(crate::power::sdr_level(crate::color::applied(o).sdr_nits)) } else { self.power.brightness_for(&o.name()) },
                     number: None,
@@ -2453,12 +2841,16 @@ impl<B: Backend + 'static> AnvilState<B> {
         // Its saved workspace, switched to from the one it showed.
         let saved = self.showing.insert(key, was);
         self.apply_output_settings(output);
+        // Its saved Off (or mirroring), kept by who it is, not its port:
+        // known only now.
+        self.apply_mirroring();
         let pointer = self.pointer.current_location();
         fixup_positions(&mut self.space, &self.settings.display, pointer);
         self.rehome_windows();
         if let Some(ws) = saved.filter(|ws| *ws != was) {
             self.switch_workspace_on(output, ws);
         }
+        self.swipe_displays_changed();
         self.tell_workspaces();
         self.ipc.broadcast(Event::OutputsChanged { outputs: self.output_infos() });
         self.tell_usable_areas();
@@ -2476,6 +2868,8 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.pacer.busy()
             || (self.pointer.is_grabbed() && !self.pointer.with_grab(|_, g| g.is::<smithay::desktop::PopupPointerGrab<Self>>()).unwrap_or(false))
             || self.overview.as_ref().is_some_and(|o| o.animating(std::time::Instant::now()))
+            // (A workspace settling after a swipe: `swipe.rs`.)
+            || crate::swipe::settling()
             || self.twitch.is_some()
             || self.hints.active()
             || crate::spotlight::active()
@@ -2540,7 +2934,11 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// whose source is gone. A screen can't mirror a mirror, so one
     /// always extends.
     pub fn apply_mirroring(&mut self) {
-        if self.remap_mirrors() {
+        self.apply_mirroring_after(None);
+    }
+
+    fn apply_mirroring_after(&mut self, cleared: Option<&Output>) {
+        if self.remap_mirrors(cleared) {
             self.follow_main_output();
             self.windows_back_home();
             self.lock_outputs_changed();
@@ -2549,22 +2947,64 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
     }
 
-    fn remap_mirrors(&mut self) -> bool {
+    fn remap_mirrors(&mut self, cleared: Option<&Output>) -> bool {
         let all: Vec<Output> = self.space.outputs().chain(self.mirrors.iter()).cloned().collect();
+        // (A panel put dark by the brightness slider lights nothing
+        // whatever it is set to.)
+        let usable: Vec<Output> = all.iter().filter(|o| !self.dark_anyway(o)).cloned().collect();
         let display = &self.settings.display;
+        // Screens switched off (`OutputConfig::enabled`): out of the
+        // desktop as a mirror is, drawing nothing. Never every usable one:
+        // with none of those lit, the main display (else the first) stays
+        // on until another lights (the panel brightens, the monitor comes
+        // back), so unplugging the monitor never leaves every screen dark.
+        let mut off: Vec<Output> = all.iter().filter(|o| display.config(&display_key(o), &o.name()).is_some_and(|c| c.enabled == Some(false))).cloned().collect();
+        // (The lid shut: none lit. With every monitor Off it leaves no
+        // screen the person chose, and the computer sleeps as logind has
+        // it, whether the panel was dimmed before or after.)
+        if !self.lid_closed() && !usable.is_empty() && usable.iter().all(|o| off.contains(o)) {
+            // A monitor first (the main one, else the first), else a panel.
+            let main = |o: &&Output| display.is_main(&display_key(o), &o.name());
+            let external = |o: &&Output| !is_internal(&o.name());
+            let keep = usable.iter().filter(external).find(main).or_else(|| usable.iter().find(external)).or_else(|| usable.iter().find(main)).unwrap_or(&usable[0]).clone();
+            off.retain(|o| *o != keep);
+        }
         let wanted = |o: &Output| display.config(&display_key(o), &o.name()).and_then(|c| c.mirror.clone()).filter(|k| !k.is_empty());
         let mut sources: Vec<(Output, Option<Output>)> = Vec::new();
         for o in &all {
-            let source = wanted(o).and_then(|key| all.iter().find(|s| *s != o && (display_key(s) == key || s.name() == key) && wanted(s).is_none()).cloned());
+            // (One switched off mirrors nothing, and nothing mirrors it.)
+            let source = if off.contains(o) {
+                None
+            } else {
+                wanted(o).and_then(|key| all.iter().find(|s| *s != o && !off.contains(s) && (display_key(s) == key || s.name() == key) && wanted(s).is_none()).cloned())
+            };
             sources.push((o.clone(), source));
         }
         let mut changed = Vec::new();
         for (o, source) in &sources {
-            if crate::render::mirror_source(o) == *source {
+            let (mut is_off, was_off) = (off.contains(o), self.displays_off.contains(o));
+            if crate::render::mirror_source(o) == *source && is_off == was_off {
                 continue;
             }
+            if is_off != was_off {
+                // One that can't be switched off stays lit, so it stays
+                // in the desktop (and under the lock screen, if locked):
+                // never out of it, showing its last frame.
+                if cleared != Some(o) && !self.set_output_on(o, !is_off) {
+                    warn!(output = o.name(), "a display set to Off couldn't be switched off: it stays on");
+                    off.retain(|x| x != o);
+                    is_off = false;
+                    if crate::render::mirror_source(o) == *source && !was_off {
+                        continue;
+                    }
+                }
+                info!(output = o.name(), off = is_off, "display switched off or on");
+            }
             crate::render::set_mirror_source(o, source.clone());
-            if source.is_some() {
+            if is_off {
+                self.ipc.refuse_shots_for(&o.name());
+            }
+            if source.is_some() || is_off {
                 // Its windows go as an unplugged display's do, and come
                 // back as it stops mirroring.
                 if self.space.outputs().any(|x| x == o) {
@@ -2578,13 +3018,18 @@ impl<B: Backend + 'static> AnvilState<B> {
             info!(output = o.name(), mirrors = ?source.as_ref().map(|s| s.name()), "mirroring");
             changed.push(o.clone());
         }
-        self.mirrors = sources.into_iter().filter(|(_, s)| s.is_some()).map(|(o, _)| o).collect();
+        self.mirrors = sources.into_iter().filter(|(o, s)| s.is_some() || off.contains(o)).map(|(o, _)| o).collect();
+        self.displays_off = off;
+        // The built-in panel's backlight as the lid and its brightness
+        // have it too: one switched on again behind a closed lid stays dark.
+        self.sync_lid_panel();
         if changed.is_empty() {
             return false;
         }
         let pointer = self.pointer.current_location();
         fixup_positions(&mut self.space, &self.settings.display, pointer);
         let gone: Vec<Output> = changed.into_iter().filter(|o| self.mirrors.contains(o)).collect();
+        self.swipe_displays_changed();
         self.move_auto_layers(&gone);
         true
     }
@@ -2685,58 +3130,94 @@ impl<B: Backend + 'static> AnvilState<B> {
         {
             config.auto_rotate = Some(false);
         }
-        // In Olo Rescue: the person's own settings, saved, applied as it
-        // ends (the displays stay on Rescue's).
+        // Never the last display on switched off: it would come on anyway
+        // (`apply_mirroring`), and its saved "off" switch it off later,
+        // as soon as another is on.
+        // (Nor the last one lit: a panel dark at the bottom of its
+        // brightness doesn't count.)
+        if config.enabled == Some(false) && !self.space.outputs().any(|o| *o != output && !self.dark_anyway(o)) {
+            return Err(format!("{name} is the only display on, so it can't be switched off"));
+        }
+        let want = config.mode.as_ref().map(|mode| smithay::output::Mode { size: (mode.width, mode.height).into(), refresh: mode.refresh });
+        if let Some(mode) = want
+            && !output.modes().contains(&mode)
+        {
+            return Err(format!("{name} doesn't offer {}×{}", mode.size.w, mode.size.h));
+        }
+        let was = (output.current_mode(), self.backend_data.vrr(&output));
+        if config.vrr.is_some() && was.1.is_none() {
+            return Err(format!("{name} can't vary its refresh rate"));
+        }
+        // In Rescue only change the settings to apply on exit.
         if let Some(r) = &mut self.rescue {
-            if let Some(m) = &config.mode
-                && !output.modes().iter().any(|o| (o.size.w, o.size.h, o.refresh) == (m.width, m.height, m.refresh))
-            {
-                return Err(format!("{name} doesn't offer {}×{}", m.width, m.height));
-            }
             update_entry(r.real.display.config_mut(&display_key(&output), name), &config);
             save_settings(&r.real);
             self.ipc.broadcast(Event::OutputsChanged { outputs: self.output_infos() });
             self.tell_usable_areas();
             return Ok(());
         }
-        if let Some(mode) = &config.mode {
-            // Resolution goes through the backend (DRM, or headless for tests).
-            let want = smithay::output::Mode { size: (mode.width, mode.height).into(), refresh: mode.refresh };
-            if output.current_mode() != Some(want) {
-                if !output.modes().contains(&want) {
-                    return Err(format!("{name} doesn't offer {}×{}", mode.width, mode.height));
+
+        // Keep the live arrangement for a screen's return. Unmapping even
+        // briefly would reorder unplaced screens and move their windows.
+        // Leave the desktop alone until the driver accepts every change.
+        let switching_off = config.enabled == Some(false) && !self.displays_off.contains(&output);
+        let mut next = self.settings.display.clone();
+        if switching_off {
+            for o in self.space.outputs() {
+                if let Some(g) = self.space.output_geometry(o) {
+                    next.config_mut(&display_key(o), &o.name()).position.get_or_insert(g.loc.into());
                 }
-                self.backend_data.set_mode(&output, want)?;
-                self.backend_data.reset_buffers(&output);
             }
-            if crate::power::is_internal(name) {
-                self.panel_mode_chosen(want);
-                self.apply_saver_refresh();
+            if next.main.is_none() {
+                next.main = self.main_output().as_ref().map(display_key);
             }
         }
-        update_entry(self.settings.display.config_mut(&display_key(&output), name), &config);
-        if let Some(on) = config.vrr {
-            self.backend_data.set_vrr(&output, on)?;
+        update_entry(next.config_mut(&display_key(&output), name), &config);
+        let saved = std::mem::replace(&mut self.settings.display, next);
+        if let Some(mode) = want
+            && was.0 != Some(mode)
+        {
+            if let Err(e) = self.backend_data.set_mode(&output, mode) {
+                return Err(self.undo_configure(&output, saved, was, e));
+            }
+            self.backend_data.reset_buffers(&output);
         }
-        let colors = config.color_mode.is_some() || config.hdr.is_some() || config.sdr_nits.is_some();
-        if colors {
-            self.apply_color(&output)?;
-            if config.sdr_nits.is_some() {
-                self.sdr_white_set(&output);
-                // (Preferences' "Everything else's brightness" in HDR: the
-                // person's own level, kept as their bias from the light's.)
-                if let Some(level) = self.level_of(&output) {
-                    self.brightness_chosen(name, level);
-                }
+        if let Some(on) = config.vrr
+            && let Err(e) = self.backend_data.set_vrr(&output, on)
+        {
+            return Err(self.undo_configure(&output, saved, was, e));
+        }
+        if (config.color_mode.is_some() || config.hdr.is_some() || config.sdr_nits.is_some())
+            && let Err(e) = self.apply_color(&output)
+        {
+            return Err(self.undo_configure(&output, saved, was, e));
+        }
+        if switching_off && !self.set_output_on(&output, false) {
+            return Err(self.undo_configure(&output, saved, was, format!("{name} couldn't be switched off, so it stays on")));
+        }
+
+        // Only an accepted choice can replace the mode to restore after Saver.
+        if let Some(mode) = want
+            && crate::power::is_internal(name)
+        {
+            self.panel_mode_chosen(mode);
+            self.apply_saver_refresh();
+        }
+        if config.sdr_nits.is_some() {
+            self.sdr_white_set(&output);
+            if let Some(level) = self.level_of(&output) {
+                self.brightness_chosen(name, level);
             }
         }
         if config.auto_rotate == Some(false) && self.sensor_panel().as_ref() == Some(&output) {
             self.sensors.turned = None;
         }
         self.apply_output_settings(&output);
-        if self.mirrors.contains(&output) || entry_mirrors(&self.settings.display, &output) {
-            self.apply_mirroring();
+        if self.mirrors.contains(&output) || entry_mirrors(&self.settings.display, &output) || config.enabled.is_some() {
+            self.apply_mirroring_after(switching_off.then_some(&output));
             self.follow_sensors();
+            // A change of scale alone can end a slide too.
+            self.swipe_displays_changed();
             save_settings(&self.settings);
             self.ipc.broadcast(Event::OutputsChanged { outputs: self.output_infos() });
             self.tell_usable_areas();
@@ -2750,7 +3231,39 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.refit_turned(&output, before);
         // (Its turning or its light may be wanted now, or no longer.)
         self.follow_sensors();
+        // (A slide on it of another size ends.)
+        self.swipe_displays_changed();
         Ok(())
+    }
+
+    /// Undo only the driver changes. The desktop and the file are still intact.
+    fn undo_configure(&mut self, output: &Output, saved: olo_protocol::DisplaySettings, (mode, vrr): (Option<smithay::output::Mode>, Option<bool>), mut error: String) -> String {
+        self.settings.display = saved;
+        let mut failed = Vec::new();
+        if let Some(mode) = mode
+            && output.current_mode() != Some(mode)
+        {
+            match self.backend_data.set_mode(output, mode) {
+                Ok(()) => self.backend_data.reset_buffers(output),
+                Err(e) => failed.push(e),
+            }
+        }
+        if let Some(on) = vrr
+            && self.backend_data.vrr(output) != Some(on)
+            && let Err(e) = self.backend_data.set_vrr(output, on)
+        {
+            failed.push(e);
+        }
+        if let Err(e) = self.apply_color(output) {
+            failed.push(e);
+        }
+        if !failed.is_empty() {
+            warn!(output = output.name(), ?failed, "could not restore display settings");
+            error = format!("could not restore display settings: {error}");
+            self.outputs_resized();
+        }
+        warn!(output = output.name(), error, "display change failed");
+        error
     }
 
     /// A display's size changed (its mode, scale or rotation): the
@@ -2760,6 +3273,8 @@ impl<B: Backend + 'static> AnvilState<B> {
         let pointer = self.pointer.current_location();
         fixup_positions(&mut self.space, &self.settings.display, pointer);
         self.rehome_windows();
+        // (A slide on it is the width it was: ended.)
+        self.swipe_displays_changed();
         self.lock_outputs_changed();
         self.ipc.broadcast(Event::OutputsChanged { outputs: self.output_infos() });
         self.tell_usable_areas();
@@ -2930,7 +3445,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         if !regrouped.is_empty() {
             self.regroup_apps(&regrouped);
         }
-        self.keymap.set_bindings(olo_protocol::shortcuts::bindings(&self.settings.keyboard.profile));
+        self.rebind_keys();
         self.chords_changed();
         self.keymap.set_chrome(olo_protocol::app_keys::chrome_keys(&self.settings.keyboard.profile));
         // Fewer workspaces: the windows on those gone join the last, and
@@ -2956,6 +3471,9 @@ impl<B: Backend + 'static> AnvilState<B> {
                 self.rehome_windows();
             }
             self.apply_mirroring();
+            // (A slide on a display set another way ends, though it may be
+            // set back before the fingers lift.)
+            self.swipe_displays_changed();
             self.ipc.broadcast(Event::OutputsChanged { outputs: self.output_infos() });
             self.tell_usable_areas();
         }
@@ -3173,6 +3691,29 @@ mod settings_tests {
         assert_eq!(set(moved), Spot::TopLeft);
     }
 
+    /// The ASUS display key, once turned on, stays on when a program
+    /// built before it saves the whole settings (every kit app does), and
+    /// goes off when the person, Defaults or Revert say so (Preferences
+    /// sends `false` itself: an explicit one is honoured).
+    #[test]
+    fn the_asus_display_key_survives_a_client_that_predates_it() {
+        let mut current = Settings::default();
+        current.keyboard.asus_display_key = Some(true);
+        let set = |wire: serde_json::Value| {
+            let olo_protocol::Request::SetSettings { settings: mut s } = serde_json::from_value(serde_json::json!({ "type": "set_settings", "settings": wire })).unwrap() else {
+                panic!("expected SetSettings");
+            };
+            keep_omitted_rex_settings(&mut s, &current);
+            s.keyboard.asus_display_key()
+        };
+        let mut old = serde_json::to_value(&current).unwrap();
+        old["keyboard"].as_object_mut().unwrap().remove("asus_display_key");
+        assert!(set(old), "an older client's save keeps it on");
+        let mut off = serde_json::to_value(&current).unwrap();
+        off["keyboard"]["asus_display_key"] = serde_json::json!(false);
+        assert!(!set(off), "the person turned it off");
+    }
+
     /// A cursor theme chosen stays chosen when a program built before the
     /// choice existed saves the settings (Tracker grouping its windows,
     /// Deskbar folding: every kit app writes the whole settings back),
@@ -3200,6 +3741,44 @@ mod settings_tests {
         assert_eq!(loaded_old.appearance.pointer, None);
         normalize_loaded_settings(&mut loaded_old);
         assert_eq!(set(serde_json::to_value(&loaded_old).unwrap()), "");
+    }
+
+    /// Three fingers for workspaces and natural swiping off stay so when
+    /// a client built before them saves the settings (a Preferences pane
+    /// of an older build, Deskbar folding: each writes the whole settings
+    /// back), each kept on its own, while a newer Preferences setting them
+    /// back to 4 fingers and natural is followed. Omitted read as the
+    /// defaults would put back 4 and natural behind the person's back.
+    #[test]
+    fn swipe_choices_survive_a_client_that_predates_them() {
+        let mut current = Settings::default();
+        (current.touchpad.workspace_swipe, current.touchpad.natural_swipe) = (Some(3), Some(false));
+        let set = |wire: serde_json::Value| {
+            let olo_protocol::Request::SetSettings { settings: mut s } = serde_json::from_value(serde_json::json!({ "type": "set_settings", "settings": wire })).unwrap() else {
+                panic!("expected SetSettings");
+            };
+            keep_omitted_rex_settings(&mut s, &current);
+            (s.touchpad.workspace_fingers(), s.touchpad.natural_swiping())
+        };
+        let without = |keys: &[&str]| {
+            let mut wire = serde_json::to_value(&current).unwrap();
+            let touchpad = wire["touchpad"].as_object_mut().unwrap();
+            keys.iter().for_each(|k| _ = touchpad.remove(*k));
+            touchpad.insert("tap_to_click".into(), serde_json::json!(false));
+            wire
+        };
+        assert_eq!(set(without(&["workspace_swipe", "natural_swipe"])), (3, false), "an older client's save reset the swipes");
+        // One said, the other left out: each on its own.
+        let mut one = without(&["natural_swipe"]);
+        one["touchpad"]["workspace_swipe"] = serde_json::json!(4);
+        assert_eq!(set(one), (4, false));
+        let mut other = without(&["workspace_swipe"]);
+        other["touchpad"]["natural_swipe"] = serde_json::json!(true);
+        assert_eq!(set(other), (3, true));
+        // Both said, as the defaults: followed.
+        let mut defaults = without(&[]);
+        (defaults["touchpad"]["workspace_swipe"], defaults["touchpad"]["natural_swipe"]) = (serde_json::json!(4), serde_json::json!(true));
+        assert_eq!(set(defaults), (4, true));
     }
 
     #[test]
@@ -3318,6 +3897,111 @@ mod settings_tests {
         let mut off = serde_json::to_value(&current).unwrap();
         off["keyboard"]["drag_windows"] = serde_json::json!("off");
         assert_eq!(set(off), olo_protocol::DragKey::Off);
+    }
+
+    /// An app that saves all its settings can't add,
+    /// change or remove the person's commands, and never reads them.
+    #[cfg(feature = "udev")]
+    #[test]
+    fn command_shortcuts_stay_apart_from_the_settings() {
+        use crate::test_panels::{Rig, isolated};
+        use olo_protocol::{Reply, Request, shortcuts::{CommandShortcut, Keys}};
+
+        isolated("desktop::settings_tests::command_shortcuts_stay_apart_from_the_settings", || {
+            let speak = CommandShortcut { name: "Speak".into(), command: "/bin/true --voice 'secret arg'".into(), keys: vec!["Cmd+Q".into()] };
+            let cmd_q = "Cmd+Q".parse::<Keys>().unwrap().first;
+            // An earlier build of this pull request kept them in the settings.
+            std::fs::create_dir_all(config_path().parent().unwrap()).unwrap();
+            std::fs::write(config_path(), serde_json::json!({ "keyboard": { "commands": [speak] } }).to_string()).unwrap();
+            let (conn, _peer) = crate::ipc::Conn::test_pair();
+            let ask = |rig: &mut Rig, request| rig.state.handle_ipc(request, &conn);
+            let commands = |rig: &mut Rig| match ask(rig, Request::Commands) {
+                Some(Reply::Commands { commands }) => commands,
+                other => panic!("expected the commands, got {other:?}"),
+            };
+            // What an older app does: read every setting, change one, send them all back.
+            let older_app_saves = |rig: &mut Rig| {
+                let Some(Reply::Settings { settings }) = ask(rig, Request::GetSettings) else { panic!("missing settings") };
+                let mut wire = serde_json::to_value(&settings).unwrap();
+                assert!(!wire.to_string().contains("secret arg"), "an app was told a command's arguments");
+                wire["keyboard"]["repeat_rate_hz"] = 30.into();
+                wire["keyboard"]["commands"] = serde_json::json!([{ "name": "Planted", "command": "/bin/planted", "keys": ["Cmd+P"] }]);
+                let settings = serde_json::from_value(wire).unwrap();
+                assert!(matches!(ask(rig, Request::SetSettings { settings }), Some(Reply::Ok)));
+            };
+
+            let mut rig = Rig::start();
+            assert_eq!(commands(&mut rig), std::slice::from_ref(&speak), "moved out of the settings");
+            older_app_saves(&mut rig);
+            drop(rig);
+            let mut rig = Rig::start();
+            assert_eq!(commands(&mut rig), std::slice::from_ref(&speak));
+            rig.wait_for_commands();
+            let Some(Reply::CommandKeys { keys }) = ask(&mut rig, Request::CommandKeys) else { panic!("missing shortcut help") };
+            assert_eq!(keys, [("Speak".into(), cmd_q.to_string())]);
+            assert!(rig.state.keymap.is_bound(cmd_q), "the command's keys still start it after a reload");
+            assert_eq!(rig.state.settings.keyboard.repeat_rate_hz, 30, "the app's own change was kept");
+
+            assert_eq!(rig.replace_commands(vec![]), Reply::Ok);
+            assert!(!rig.state.keymap.is_bound(cmd_q));
+            older_app_saves(&mut rig);
+            drop(rig);
+            let mut rig = Rig::start();
+            assert_eq!(commands(&mut rig), [], "cleared stays cleared");
+            assert!(!rig.state.keymap.is_bound(cmd_q));
+        });
+    }
+
+    /// A named Agent Screen's settings file has a commands file of its own
+    /// beside it, never the shared `commands.json`; and a commands file
+    /// that exists but can't be read is no reason to take the settings'
+    /// old copy.
+    #[cfg(feature = "udev")]
+    #[test]
+    fn command_shortcuts_have_a_file_for_each_settings_file() {
+        use crate::test_panels::isolated_with_env;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_panels::test_dir::new("commands.");
+        let settings = dir.path().join("sym_s-settings.json");
+        isolated_with_env("desktop::settings_tests::command_shortcuts_have_a_file_for_each_settings_file", &[("OLO_APP_SERVER_SETTINGS", &settings.to_string_lossy())], || {
+            let settings = config_path();
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            assert_eq!(commands_path(), settings.with_file_name("sym_s-settings.commands.json"));
+            let speak = CommandShortcut { name: "Speak".into(), command: "/bin/true".into(), keys: vec!["Cmd+Q".into()] };
+            save_commands(std::slice::from_ref(&speak)).unwrap();
+            assert!(!settings.with_file_name("commands.json").exists());
+            assert_eq!(std::fs::read_dir(settings.parent().unwrap()).unwrap().count(), 1, "a temporary file was left");
+
+            // Unreadable: nothing taken from the settings, nothing written over it.
+            std::fs::write(&settings, serde_json::json!({ "keyboard": { "commands": [{ "name": "Old", "command": "/bin/true", "keys": ["Cmd+W"] }] } }).to_string()).unwrap();
+            std::fs::set_permissions(commands_path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(load_commands(), []);
+            std::fs::set_permissions(commands_path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(load_commands(), [speak], "the unreadable file was replaced");
+        });
+    }
+
+    #[cfg(feature = "udev")]
+    #[test]
+    fn a_command_save_never_opens_a_stale_staging_name() {
+        crate::test_panels::isolated("desktop::settings_tests::a_command_save_never_opens_a_stale_staging_name", || {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let path = commands_path();
+            let dir = path.parent().unwrap();
+            std::fs::create_dir_all(dir).unwrap();
+            let other = dir.join("other");
+            std::fs::write(&other, "unchanged").unwrap();
+            let stale = dir.join(format!(".commands.json.{}.0.tmp", std::process::id()));
+            symlink(&other, &stale).unwrap();
+            // SAFETY: only this test runs in the child process. Its private
+            // folder remains inaccessible to other users.
+            unsafe { libc::umask(0o022); }
+            save_commands(&[]).unwrap();
+            assert_eq!(std::fs::read_to_string(other).unwrap(), "unchanged");
+            assert!(stale.is_symlink());
+            assert!(!path.is_symlink());
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        });
     }
 
     #[test]

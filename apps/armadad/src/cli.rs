@@ -26,8 +26,11 @@ const SCREEN_STOP_HELP: &str = "  oa screen stop SCREEN...
         (screen_id in JSON). The title can differ.
         If one stop fails, oa tries the rest. With -h or --help anywhere in the list, oa stops nothing.";
 
+#[path = "provider_cmd.rs"]
+mod provider_cmd;
+
 fn help() -> String {
-    HELP.replace("{RUNS_DAYS}", &olo_armada_core::temp::RUNS_DAYS.to_string()).replace("{SCREEN_STOP}", SCREEN_STOP_HELP)
+    HELP.replace("{RUNS_DAYS}", &olo_armada_core::temp::RUNS_DAYS.to_string()).replace("{SCREEN_STOP}", SCREEN_STOP_HELP).replace("{PROVIDERS}", provider_cmd::HELP)
 }
 
 const HELP: &str = "\
@@ -444,11 +447,25 @@ A PROJECT'S VAULT (AGENTS CAN USE SHARED ITEMS):
   oa vault rm TREE ITEM_ID                       Remove an item: a person, or the agent that added it
 
 PROVIDERS, SKILLS, TOKEN POOL & DIRECT ACCOUNT SIGN-IN:
-  oa provider list                               Show all 4 harnesses (Token Pool on/off, direct sign-in, Olo's skills)
+{PROVIDERS}
   oa provider pool <claude|codex|pi> on|off      Toggle Token Pool for a harness (auto-restarts & resumes live agents)
   oa provider login <claude|codex|agy>           Interactive direct sign-in / switch account (auto-restarts & resumes)
   oa provider skills <claude|codex|agy|pi>       Install Olo's skills where it reads them, as the Providers tab does
                                                  (a person's; the account's own daemon puts them at each agent's start)
+  oa mcp list TREE [--host]                      List managed servers. Only people manage host entries or sign in.
+                                                 For mcp and skill, --host can replace TREE.
+  oa mcp show|remove|test TREE NAME [--host]     Test reads the tool list without calling a tool.
+  oa mcp add|edit TREE NAME --harnesses claude,codex [--host]
+                                                 Give --url URL [--auth none|oauth | --header NAME=ITEM_ID:FIELD]
+                                                 or --command PROGRAM [--env KEY=ITEM_ID:FIELD]... [-- ARGS...].
+                                                 Edit replaces the settings. Never put secrets in arguments or URLs.
+  oa mcp enable|disable TREE NAME --harnesses LIST [--host]
+  oa mcp sign-in TREE NAME --harness codex [--host]
+  oa mcp finish|cancel TREE NAME [--host]        Finish reads the callback URL from standard input.
+  oa skill list TREE [--host]                    List managed skills for the project or host.
+  oa skill show|remove|reload TREE NAME [--host] Reload reports when agents can use the installed files.
+  oa skill import TREE NAME --from FOLDER --harnesses LIST [--preview] [--host]
+  oa skill update TREE NAME [--preview] [--host] Check local copies before updating from the same source.
   oa skill list [--json]                         Olo's skills for each harness here: where it reads them, how they stand
   oa skill install [CLI...]                      Put them there now, as whoever runs this, no daemon (none named: each
                                                  harness on the host); an agent's own CLAUDE_CONFIG_DIR/CODEX_HOME too
@@ -470,6 +487,11 @@ fn verb_help(args: &[String]) -> Option<String> {
     let words: Vec<_> = args.collect();
     let verb = match words.as_slice() {
         [] => return None,
+        ["provider", ..] => {
+            let usage = help();
+            let lines: Vec<_> = usage.lines().skip_while(|line| !line.starts_with("  oa provider ")).take_while(|line| line.starts_with("  ")).collect();
+            return Some(format!("Usage\n{}\n", lines.join("\n")));
+        }
         ["agent", "upsert"] => &["agent", "add"][..],
         words if words.contains(&"--") => return None,
         words => words,
@@ -494,6 +516,9 @@ fn verb_help(args: &[String]) -> Option<String> {
 }
 
 pub fn run_from_args(args: Vec<String>) -> i32 {
+    if let [verb, socket, revision] = args.as_slice() && verb == "mcp-pipe" {
+        return i32::from(integrations::pipe(socket, revision).is_err());
+    }
     if let [hook, status, program] = args.as_slice() && hook == "hook" && status == "quota-v1" {
         return crate::status::run(program);
     }
@@ -568,7 +593,12 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
     }
     // (Olo's skills where this account's harnesses read them, as whoever runs it, with no
     // daemon: `run_skill`.)
-    if args[0] == "skill" {
+    if args[0] == "skill" && match args.get(1).map(String::as_str) {
+        Some("list") => args[2..].iter().all(|a| a == "--json"),
+        Some("show") => args.len() <= 3,
+        None | Some("install" | "--json") => true,
+        _ => false,
+    } {
         return run_skill(&args[1..]);
     }
     // (A harness's hook, given by the daemon as it started the agent: see `run_hook`.)
@@ -589,8 +619,10 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
         let rest: Vec<String> = args[2..].iter().filter(|a| *a != "--json").cloned().collect();
         return crate::pin_file_cmd::run(&rest, json);
     }
-    let json_out = args.iter().any(|a| a == "--json");
-    let clean: Vec<String> = args.into_iter().filter(|a| a != "--json").collect();
+    // An MCP server can take its own --json after the separator.
+    let options = if args[0] == "mcp" { before_flags(&args).0.len() } else { args.len() };
+    let json_out = args[..options].iter().any(|a| a == "--json");
+    let clean: Vec<String> = args.into_iter().enumerate().filter_map(|(i, a)| (i >= options || a != "--json").then_some(a)).collect();
     if clean.is_empty() {
         print!("{}", help());
         return 0;
@@ -607,6 +639,9 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
 
     if clean[0] == "agy" && clean.get(1).map(String::as_str) == Some("login") && clean.len() == 2 && !json_out {
         return run_interactive_provider_login(CliKind::Antigravity);
+    }
+    if clean[0] == "provider" && clean.get(1).is_some_and(|v| matches!(v.as_str(), "list" | "account" | "confirm" | "mode")) {
+        return provider_cmd::run(&clean[1..], json_out);
     }
     if clean[0] == "provider" && clean.get(1).map(String::as_str) == Some("login") && clean.len() == 3 && !json_out {
         let Some(cli) = CliKind::parse(&clean[2]) else {
@@ -1726,9 +1761,13 @@ fn tree_action(verb: &str, args: &[String]) -> Result<Request, String> {
     Ok(Request::TreeRestore { selector, swap_account, stagger_ms, message })
 }
 
+#[path = "integrations.rs"]
+mod integrations;
+
 pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
     let a = |i: usize| args.get(i).map(String::as_str);
     match a(0) {
+        Some("mcp" | "skill") => integrations::parse(args),
         Some("port") => {
             use olo_armada_proto::ports::Change;
             let port = |s: &str| s.parse::<u16>().map_err(|_| "Give a port number from 1024 to 65535.");
@@ -2795,6 +2834,9 @@ fn release_role(name: &str) -> Result<olo_armada_proto::VaultReleaseRole, String
 fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_past: Option<u32>) {
     match data {
         ResponseData::Ok => println!("ok"),
+        ResponseData::McpServers(value) => println!("{}", serde_json::to_string_pretty(value).unwrap_or_default()),
+        ResponseData::ManagedSkills(value) => println!("{}", serde_json::to_string_pretty(value).unwrap_or_default()),
+        ResponseData::McpSignIn(flow) => println!("Open this URL to sign in. Pass the callback URL to oa mcp finish on standard input.\n{}", flow.url),
         ResponseData::DaemonStatus(st) => {
             let hb_age_ms = if st.monitor_heartbeat_ms > 0 { now_ms().saturating_sub(st.monitor_heartbeat_ms) } else { -1 };
             // (Asleep with no agent alive to watch: its heartbeat is as old as that, and
@@ -3720,6 +3762,41 @@ mod tests {
         for options in ["--for", "--for 0m", "--for -2h", "--for 1", "--for 1.5h", "--for 2s", "--for 9223372036854775807d", "--off --for 2h", "--for 2d --off"] {
             assert!(parse(options).is_err(), "{options}");
         }
+    }
+
+    #[test]
+    fn managed_integration_lead_can_prepare_sign_in_without_a_token() {
+        let add = ["mcp", "add", "website", "linear", "--url", "https://issues.example/mcp",
+                   "--auth", "oauth", "--harnesses", "claude,codex"];
+        let request = serde_json::to_value(parse(&add).unwrap()).unwrap();
+        assert_eq!(request["params"]["scope"], "project");
+        assert_eq!(request["params"]["tree_id"], "website");
+        assert!(parse(&[&add[..], &["--token", "made-up"]].concat()).is_err());
+    }
+
+    #[test]
+    fn managed_integration_host_needs_no_project_and_preserves_server_flags() {
+        use olo_armada_proto::integrations::{Mcp, Scope, Skill, Transport};
+        for kind in ["mcp", "skill"] {
+            for verb in ["list", "show", "remove"] {
+                let mut words = vec![kind, verb, "--host"];
+                if verb != "list" {
+                    words.push("demo");
+                }
+                let req = serde_json::to_value(parse(&words).unwrap()).unwrap();
+                assert_eq!(req["params"]["tree_id"], "");
+                assert_eq!(req["params"]["scope"], "host");
+                words.insert(2, "website");
+                assert_eq!(serde_json::to_value(parse(&words).unwrap()).unwrap()["params"]["scope"], "host");
+            }
+        }
+        assert!(matches!(parse(&["skill", "import", "demo", "--host", "--from", "source", "--harnesses", "codex"]),
+            Ok(Request::Skill { scope: Scope::Host, change: Skill::Import { .. }, .. })));
+        let args = ["mcp", "add", "demo", "--host", "--command", "server", "--harnesses", "codex", "--", "--host", "localhost"];
+        let Request::Mcp { scope: Scope::Host, change: Mcp::Add { transport: Transport::Stdio { args, .. }, .. }, .. } = parse(&args).unwrap() else { panic!() };
+        assert_eq!(args, ["--host", "localhost"]);
+        assert!(parse(&["mcp", "list"]).is_err());
+        assert!(parse(&["skill", "list", "--host", "--host"]).is_err());
     }
 
     fn parse(words: &[&str]) -> Result<Request, String> {

@@ -4,7 +4,69 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 (images are stored with Git LFS; run `git lfs pull` after cloning).
 `tools/journal_html.py` builds the whole of it as one page to share.
 
+## 2026-12-15
+
+### SSH approval after an in-place update
+
+*10:54* — The gold key and the quiet SSH notice show that Passwords received the approval. If an update broke the connection, enter your account password once in Deskbar to turn approval back on without signing out.
+
+![SSH approval after an in-place update](2026-12-15/105402-ssh-approval-after-an-in-place-update.png)
+
+### Limit charging on both batteries
+
+*08:36* — A dash in Power means only some batteries have a charge limit. Click the box to turn it on for all of them. If a battery refuses the change, Power tells you what happened.
+
+![Limit charging on both batteries](2026-12-15/083620-limit-charging-on-both-batteries.png)
+
+### Open a program with a keyboard shortcut
+
+*02:45* — In Preferences ▸ Keyboard ▸ Shortcuts, choose Add Command… and enter a program. Record one shortcut or add a second key to choose among commands.
+
+![Open a program with a keyboard shortcut](2026-12-15/024513-open-a-program-with-a-keyboard-shortcut.png)
+
 ## 2026-12-14
+
+### The ASUS display key in Keyboard preferences
+
+*23:25* — On ASUS laptops with an N-KEY keyboard, you can set Fn+F7 to open Display preferences. The setting starts off because a quick Super+P can send the same keys.
+
+![The ASUS display key in Keyboard preferences](2026-12-14/232546-the-asus-display-key-in-keyboard-preferences.png)
+
+### MCPs & Skills in Armada
+
+*21:29* — The new tab beside Vault shows project and host servers together. Select a server to see which programs can use it and where you need to sign in. Switch to Skills to preview files and check for local changes before an update.
+
+![MCPs & Skills in Armada](2026-12-14/212907-mcps-skills-in-armada.png)
+
+### The lock screen shows when to try again
+
+*21:12* — When PAM reports a lockout, Olo shows its message below the password field. Long messages keep their first and last lines so you can see a retry time at the end.
+
+![The lock screen shows when to try again](2026-12-14/211200-the-lock-screen-shows-when-to-try-again.png)
+
+### Switch off one display
+
+*20:37* — In Preferences ▸ Display, choose Off under Use as. Olo moves your windows to a screen that stays on. Choose Extended desktop to bring the display and its windows back.
+
+![Switch off one display](2026-12-14/203757-switch-off-one-display.png)
+
+### Palette: GNOME's Agenda beside Olo's, in Dutch
+
+*18:00* — In Dutch, the palette now lists Olo's Calendar by its Dutch name, “Agenda”. GNOME's Calendar is also “Agenda” in Dutch, so among other programs' apps it is “Agenda (GNOME)” (issue #74).
+
+![Palette: GNOME's Agenda beside Olo's, in Dutch](2026-12-14/180037-palette-gnome-s-agenda-beside-olo-s-in-dutch.png)
+
+### Deskbar: another app named like one of Olo's says where it comes from
+
+*18:00* — Other Applications ▸ Office lists GNOME's Calendar as “Calendar (GNOME)”, because Olo's Calendar is installed under the same name. Olo's apps keep their names, and both still start their own programs (issue #74).
+
+![Deskbar: another app named like one of Olo's says where it comes from](2026-12-14/180035-deskbar-another-app-named-like-one-of-olo-s-says.png)
+
+### Security: Screen Lock shows the times that apply
+
+*15:14* — Lock after now starts at the screen saver's start, 10 minutes here. It offered 1 minute before, which the lock could never use, because the lock comes only while the saver runs. On a computer with no battery, Displays gives only the plugged-in timeout.
+
+![Security: Screen Lock shows the times that apply](2026-12-14/151459-security-screen-lock-shows-the-times-that-apply.png)
 
 ### Find a named window in a Tab Bundle
 
@@ -30,6 +92,24 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Keep a handheld unlocked after sleep](2026-12-14/131525-keep-a-handheld-unlocked-after-sleep.png)
 
+### Three fingers down, in Preferences
+
+*12:22* — Touchpad & Mouse ▸ Gestures ▸ Swiping says what three fingers down and up do with no Overview open: the app Overview of the application's windows comes out and goes away.
+
+![Three fingers down, in Preferences](2026-12-14/122241-three-fingers-down-in-preferences.png)
+
+### The app Overview in dark
+
+*12:04* — The same app Overview in dark, at 1×.
+
+![The app Overview in dark](2026-12-14/120416-the-app-overview-in-dark.png)
+
+### The app Overview
+
+*12:04* — ⌃↑ on the left shows every window. ⌃↓ on the right, with StyledEdit in front, shows StyledEdit's three windows and leaves DeskCalc out. Trip.txt, on workspace 2, is in that workspace's pane.
+
+![The app Overview](2026-12-14/120415-the-app-overview.png)
+
 ### Review a written answer in Armada
 
 *11:34* — Dana chose Write to suggest Saturday. The review window shows the question and the answer together. Dana can go back to edit the wording before sending.
@@ -48,11 +128,35 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![A recording error in German](2026-12-14/111856-camera-a-failed-capture-s-reason-in-the-person-s.png)
 
+### Weather reads its key from 1Password when it is chosen
+
+*10:57* — With 1Password chosen in Preferences ▸ Security ▸ Password Manager, Weather reads an op:// reference from the 1Password app, not from Olo Passwords, and Data Provider names 1Password.
+
+![Weather reads its key from 1Password when it is chosen](2026-12-14/105722-weather-reads-its-key-from-1password-when-it-is-.png)
+
 ### A camera that sends no picture
 
 *10:24* — If the camera sends no frames, Camera explains why it couldn’t save a video and leaves no empty file.
 
 ![A camera that sends no picture](2026-12-14/102450-camera-a-video-with-no-picture-is-not-saved.png)
+
+### Natural swiping
+
+*09:52* — The Swiping box chooses which way sideways swipes go. On, the default, workspaces and pages follow the fingers. Off, as some set a Mac, fingers to the right bring in the next workspace and go forward. Three fingers up open the Overview either way.
+
+![Natural swiping](2026-12-14/095220-natural-swiping.png)
+
+### Workspaces follow the fingers
+
+*08:30* — Four fingers sideways slide the workspace with them, and the next one comes in beside it with its windows where they were left. When the fingers lift, the workspace more than half in stays, or the one a flick heads for.
+
+![Workspaces follow the fingers](2026-12-14/083059-workspaces-follow-the-fingers.png)
+
+### Swiping in Touchpad & Mouse
+
+*08:30* — The Gestures tab chooses what three fingers do sideways: go back and forward, or switch workspaces. Four fingers do the other. When Drag with takes three fingers, the box says three-finger swipes do nothing.
+
+![Swiping in Touchpad & Mouse](2026-12-14/083058-swiping-in-touchpad-mouse.png)
 
 ### The folder stays where you drop it
 
@@ -85,6 +189,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 ![A wide clock in Token Pool](2026-12-14/062455-a-wide-clock-in-token-pool.png)
 
 ## 2026-12-13
+
+### The IMAP dialog frames the field a refusal is about
+
+*23:27* — A server that can’t be found frames its Server field; a refused password frames Password; a port that wants STARTTLS frames Port. Found by the kind of trouble, never by the words.
+
+![The IMAP dialog frames the field a refusal is about](2026-12-13/232718-the-imap-dialog-frames-the-field-a-refusal-is-ab.png)
+
+### IMAP accounts that can’t sign in say why, with Edit Account… on the row
+
+*23:27* — A row that can’t sign in reads “Name · Can’t sign in” in red over the reason, said in the person’s language from the kind of trouble the engine met, with Edit Account… on the row. Healthy rows have no button.
+
+![IMAP accounts that can’t sign in say why, with Edit Account… on the row](2026-12-13/232718-imap-accounts-that-can-t-sign-in-say-why-with-ed.png)
 
 ### The terminal lock beside Actions
 
@@ -392,6 +508,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Unlock Passwords after an interrupted update](2026-12-13/043758-unlock-passwords-after-an-interrupted-update.png)
 
+### Integrations ▸ IMAP: each problem on its own row
+
+*01:31* — Why an account can’t sign in now stands under it, on its own row, instead of in a block under the list. Remove Account is asked about under the list as an alert is: the warning icon, what happens, and Cancel as the default for Return and Escape.
+
+![Integrations ▸ IMAP: each problem on its own row](2026-12-13/013154-integrations-imap-each-problem-on-its-own-row.png)
+
 ### Doctor explains when the fans will start earlier
 
 *00:58* — Before installing the fan service, you can see which power modes will use earlier fan curves and which leave control to the firmware.
@@ -531,6 +653,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *18:41* — Tracker and the desktop used to leave the p in Archive.desktop on a line by itself. Now the whole extension moves to the second line. Photographers keeps its last three letters together.
 
 ![Tracker keeps short endings together](2026-12-12/184145-tracker-keeps-short-endings-together.png)
+
+### Mail: Add an IMAP Account
+
+*18:12* — Preferences ▸ Integrations has an IMAP tab for accounts on other mail servers (mailbox.org, Posteo, iCloud, a domain of your own). Adding one happens in a dialog of its own whose fields are all there from the start, so it keeps one height: Continue fills in the servers (here from Olo’s list of providers), Add Account signs in to both before anything is kept.
+
+![Mail: Add an IMAP Account](2026-12-12/181246-mail-add-an-imap-account.png)
 
 ### Show a bundled tab in a separate window
 

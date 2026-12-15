@@ -46,7 +46,7 @@ use olo_kit::{
     Cx, Element, FocusHandle, Messenger, ScrollHandle, View, WindowHandle, WindowOptions,
     due::Due,
     instance::{self, Launch},
-    notify::{Note, NoteEvent, NoteKind, Notifier},
+    notify::{Note, NoteEvent, Notifier},
     widgets::{SidePane, TextField, TextFieldEvent},
 };
 use olo_mail::{
@@ -161,11 +161,19 @@ pub struct Doomed {
     folder: String,
     validity: u32,
     numbered: Vec<(String, u32)>,
+    /// The saved version of the account they were numbered in
+    /// ([`olo_mail::servers::reach`]): deleted only there.
+    reach: Option<String>,
 }
 
 /// A search of the servers as its accounts answer: how many are still
-/// to, the keys found, what went wrong.
-type Gathering = (usize, Vec<String>, Vec<String>);
+/// to, the keys found (by the account and the saved version of it they
+/// were found in), what went wrong.
+type Gathering = (usize, Vec<Found>, Vec<String>);
+
+/// Keys a server search found in an account (its id), and the saved
+/// version of the account it asked ([`olo_mail::servers::reach`]).
+type Found = (String, Option<String>, Vec<String>);
 
 /// A place as one string (to key what a search found by).
 fn place_id(place: &Place) -> String {
@@ -360,22 +368,31 @@ pub enum Msg {
     /// Again.
     UndoProposal(u64),
     Retry(u64),
-    /// What's kept, read (load `n`): the accounts, the book, the drafts.
+    /// Each account in the book carries the reach read with its messages.
     Loaded(u64, Vec<Account>, Arc<Book>, Vec<Snooze>, Vec<Draft>),
+    Arrivals(String, Option<String>, Vec<Note>),
     /// What's kept changed (another process, a sync of ours).
     Kept,
     /// The accounts set up changed (Preferences ▸ Integrations).
     Accounts,
-    /// An account's watch (by its id) says how it's going.
-    Told(String, Told),
+    /// An account's watch (by its id, and what the account reached when
+    /// the watch began) says how it's going. One begun for where the
+    /// account was before it was moved is let go of.
+    Told(String, Option<String>, Told),
     /// A message read whole (its key, the revision it was read at: its
     /// copy's UID, or a draft kept here's own), or why not.
     Whole(String, u64, Result<Arc<reader::Read>, String>),
     /// A change sent to the server (its job), and how it went.
     Done(u64, Result<Done, String>),
+    /// A worker's answer for an account (by its id), with what the account
+    /// reached when it was asked: taken only while it still does; else
+    /// said as gone wrong ([`Msg::moved`]), never applied to the server
+    /// the account was moved to.
+    Bound(String, Option<String>, Box<Msg>),
     /// The servers searched for what's looked for (its words): the
-    /// letters found (their keys), and what went wrong in any account.
-    Searched(String, Vec<String>, Vec<String>),
+    /// letters found (their keys, by account), and what went wrong in any
+    /// account.
+    Searched(String, Vec<Found>, Vec<String>),
     Clock(bool),
     Place(Place),
     Select(Option<String>),
@@ -385,7 +402,7 @@ pub enum Msg {
     /// A letter's message opened or folded in the conversation.
     Expand(String),
     Act(Vec<String>, Action),
-    /// A message, a notification's or the widget's, shown (its key).
+    /// Show a message from a notification or widget, including its IMAP revision.
     Reveal(String),
     /// A conversation the assistant points to, opened to look at:
     /// nothing marked read by it.
@@ -416,6 +433,19 @@ pub enum Msg {
     Say(String),
 }
 
+impl Msg {
+    /// What a worker's answer becomes when its account was saved again
+    /// or taken away since it was asked: a job gone wrong, so what waits
+    /// on it hears; anything else (a read, whose asking was let go of
+    /// then, and a search) dropped, never taken for a newer one's.
+    fn moved(self) -> Option<Msg> {
+        match self {
+            Msg::Done(job, _) => Some(Msg::Done(job, Err(olo_kit::words::tr("the account was moved to another server").to_owned()))),
+            _ => None,
+        }
+    }
+}
+
 /// A question the assistant is answering.
 pub struct Asking {
     n: u64,
@@ -428,6 +458,15 @@ pub struct Asking {
 /// A snooze to write, as the snooze thread is given it: its job, the
 /// snooze, whether it's put on (or taken off), and whom to tell.
 type SnoozeWrite = (u64, Snooze, bool, Messenger<Msg>);
+
+/// Changes shown locally while the server is still working on them.
+/// A replacement account can reuse every message key in the old one.
+struct Pending {
+    account: String,
+    reach: Option<String>,
+    jobs: Vec<u64>,
+    ops: Vec<Op>,
+}
 
 pub struct Mail {
     pub settings: Settings,
@@ -488,17 +527,12 @@ pub struct Mail {
     /// started again when it stops: its lock file's watched).
     lives: Vec<(String, Live)>,
     workers: HashMap<String, Worker>,
+    /// What each account's worker was started for ([`olo_mail::servers::reach`]).
+    reaches: HashMap<String, Option<String>>,
     served: bool,
     pub standing: HashMap<String, Standing>,
     jobs: u64,
-    /// Changes shown before the server's said so: each with how many of
-    /// its job's changes are still out (each put on every book read till
-    /// the last is back).
-    /// Changes shown before their servers have them: each with the jobs
-    /// it waits for (one a change sent: two acts of one change were one
-    /// job, and the first back said the whole was done: Astra's and
-    /// Neon's reviews).
-    pending: Vec<(Vec<u64>, Vec<Op>)>,
+    pending: Vec<Pending>,
     /// The thread that writes snoozes in turn (made the first time), and
     /// the jobs that let go of or put back a draft's record.
     snooze_tx: Option<std::sync::mpsc::Sender<SnoozeWrite>>,
@@ -635,7 +669,29 @@ const SERVER_FINDS: usize = 40;
 impl Mail {
     fn new(cx: &mut Cx<Self>) -> Mail {
         let demo = demo();
-        let mut settings: Settings = if demo { Settings::default() } else { olo_kit::store::load(&settings_path()).unwrap_or_default() };
+        let settings: Settings = if demo { Settings::default() } else { olo_kit::store::load(&settings_path()).unwrap_or_default() };
+        let clock = cx.messenger();
+        olo_kit::settings::watch(move |s| {
+            clock.send(Msg::Clock(s.clock.twenty_four_hour));
+        });
+        let mut v = Self::with_store(cx, open_store(), settings, demo);
+        if let Some(key) = to_show(&std::env::args().skip(1).collect::<Vec<_>>()) {
+            v.reveal = Some(key);
+        }
+        // Notifications of new mail: a click shows the message.
+        let shown = cx.messenger();
+        v.notifier = Some(Notifier::with_events("Mail", "olo-mail", move |e| {
+            if let NoteEvent::Action { key, .. } = &e
+                && let Some(letter) = key.strip_prefix("show:")
+            {
+                shown.send(Msg::Reveal(letter.to_owned()));
+            }
+        }));
+        v.load(cx);
+        v
+    }
+
+    fn with_store(cx: &mut Cx<Self>, store: Store, mut settings: Settings, demo: bool) -> Mail {
         let mut selected = None;
         let mut choice = list::Choice::default();
         let mut restored = false;
@@ -686,14 +742,6 @@ impl Mail {
             let text = finding.clone();
             search.update(cx, |f, cx| f.set_text(text, cx));
         }
-        let clock = cx.messenger();
-        olo_kit::settings::watch(move |s| {
-            clock.send(Msg::Clock(s.clock.twenty_four_hour));
-        });
-        let store = open_store();
-        // (The drafts carried across the upgrade kept here, where they're
-        // newer than what's kept: in the demo, its store made afresh had
-        // lost them: Astra's review.)
         let kept_drafts = store.drafts();
         let mut carried = Vec::new();
         for d in carried_drafts {
@@ -746,6 +794,7 @@ impl Mail {
             reader_focus: FocusHandle::new(),
             lives: Vec::new(),
             workers: HashMap::new(),
+            reaches: HashMap::new(),
             served: false,
             standing: HashMap::new(),
             jobs: 0,
@@ -786,23 +835,9 @@ impl Mail {
             active: true,
         };
         v.reading.expanded.extend(expanded);
-        if let Some(key) = to_show(&std::env::args().skip(1).collect::<Vec<_>>()) {
-            v.reveal = Some(key);
-        }
-        // Notifications of new mail: a click shows the message.
-        let shown = cx.messenger();
-        v.notifier = Some(Notifier::with_events("Mail", "olo-mail", move |e| {
-            if let NoteEvent::Action { key, .. } = &e
-                && let Some(letter) = key.strip_prefix("show:")
-            {
-                shown.send(Msg::Reveal(letter.to_owned()));
-            }
-        }));
-        v.load(cx);
         v
     }
 
-    /// What's kept read (on a worker), and the book made of it.
     fn load(&mut self, cx: &mut Cx<Self>) {
         if self.loads > 0 && self.loading_in_flight() {
             self.reading_again = true;
@@ -830,13 +865,61 @@ impl Mail {
         self.loaded_n != self.loads
     }
 
-    /// Each account kept in step: its worker for what's asked now, and
-    /// its watch (where the session's service isn't keeping it already);
-    /// those of accounts gone, let go.
+    /// Retire state tied to a previous save before following repaired
+    /// Message-IDs or applying local changes to the incoming book.
+    fn install_book(&mut self, book: Arc<Book>) -> bool {
+        let reaches: HashMap<_, _> = book.accounts.iter().map(|m| (m.account.id(), m.reach.clone())).collect();
+        let moved = reaches != self.reaches;
+        let same = |a: &String| reaches.get(a).is_some_and(|r| self.reaches.get(a) == Some(r));
+        // A new inbox at the same address can reuse the old Message-IDs.
+        if self.reaches.iter().any(|(a, r)| reaches.get(a) != Some(r)) {
+            let kept = |key: &String| self.book.letter(key).is_some_and(|i| same(&self.book.accounts[self.book.letters[i].account].account.id()));
+            self.choice.keys.retain(kept);
+            self.choice.anchor = self.choice.anchor.take().filter(kept);
+            self.choice.cursor = self.choice.cursor.take().filter(kept);
+            self.selected = self.selected.take().filter(kept);
+            if self.selected.is_none() {
+                self.reading = reader::Reading::default();
+            } else {
+                let r = &self.reading;
+                let old: Vec<_> = r.bodies.keys().chain(r.failed.keys()).chain(r.asked.iter()).chain(r.read_at.keys()).filter(|k| !kept(k)).cloned().collect();
+                for k in old {
+                    self.reading.forget(&k);
+                }
+                self.reading.compose_after = self.reading.compose_after.take().filter(|(key, _)| kept(key));
+            }
+            self.history.clear();
+            self.undo_tokens.clear();
+            self.redo_tokens.clear();
+            self.moved_to.clear();
+            self.found = None;
+        }
+        self.workers.retain(|a, _| same(a));
+        self.lives.retain(|(a, _)| same(a));
+        self.pending.retain(|p| reaches.get(&p.account) == Some(&p.reach) && (p.reach.is_some() || !p.account.starts_with("imap:")));
+        self.book_edits += 1;
+        if let Some(key) = &self.selected
+            && book.letter(key).is_none()
+            && let Some(repaired) = self.reading.follow(key, &self.book, &book)
+        {
+            self.choice.replace(key, &repaired);
+            self.selected = Some(repaired);
+            self.places.update(Visit { place: self.settings.place.clone(), thread: self.selected.clone() });
+        }
+        self.book = if self.pending.is_empty() {
+            book
+        } else {
+            let mut book = Arc::unwrap_or_clone(book);
+            for pending in &self.pending {
+                apply(&mut book, &pending.ops);
+            }
+            Arc::new(book)
+        };
+        self.reaches = reaches;
+        moved
+    }
+
     fn connect(&mut self, cx: &mut Cx<Self>) {
-        let ids: Vec<String> = self.accounts.iter().map(Account::id).collect();
-        self.workers.retain(|a, _| ids.contains(a));
-        self.lives.retain(|(a, _)| ids.contains(a));
         self.served = service::running(&self.store);
         if self.served {
             // (The service keeps them in step: two watches of one
@@ -846,15 +929,17 @@ impl Mail {
         for a in self.accounts.clone() {
             let id = a.id();
             if !self.workers.contains_key(&id) {
-                self.workers.insert(id.clone(), Worker::start(a.clone(), self.store.clone()));
+                let reach = self.reaches.get(&id).cloned().flatten();
+                self.workers.insert(id.clone(), Worker::start(a.clone(), self.store.clone(), reach));
             }
             if !self.served && !self.lives.iter().any(|(x, _)| *x == id) {
                 let send = cx.messenger();
                 let told = id.clone();
+                let reach = self.reaches.get(&id).cloned().flatten();
                 self.lives.push((
                     id,
-                    Live::start(a.clone(), self.store.clone(), move |t| {
-                        send.send(Msg::Told(told.clone(), t));
+                    Live::start(a.clone(), self.store.clone(), reach.clone(), move |t| {
+                        send.send(Msg::Told(told.clone(), reach.clone(), t));
                     }),
                 ));
             }
@@ -1082,6 +1167,7 @@ impl Mail {
         let fresh = self.reading.fresh.remove(key);
         let send = cx.messenger();
         let k = key.to_owned();
+        let (id, reach) = (a.account.id(), self.reaches.get(&a.account.id()).cloned().flatten());
         worker.ask(Job::Whole {
             folder,
             validity,
@@ -1090,7 +1176,7 @@ impl Mail {
             fresh,
             reply: Box::new(move |r| {
                 let read = r.map(|raw| Arc::new(reader::Read::of(raw)));
-                send.send(Msg::Whole(k, u64::from(copy_uid), read));
+                send.send(Msg::Bound(id, reach, Box::new(Msg::Whole(k, u64::from(copy_uid), read))));
             }),
         });
     }
@@ -1201,7 +1287,11 @@ impl Mail {
                     // old words came back: Astra's and Neon's reviews.)
                     let mut out = Vec::new();
                     for (key, d) in &records {
+                        // (Only where the account is still the saved version
+                        // it was put on: else its copy there is left, the
+                        // record here let go of all the same.)
                         if let Some(old) = &d.server
+                            && self.reaches.get(&old.account) == Some(&old.reach)
                             && let Some(ai) = self.book.account(&old.account)
                             && let Some(trash) = self.folder_of(ai, Role::Trash)
                         {
@@ -1266,10 +1356,17 @@ impl Mail {
                 return Err(olo_kit::words::tr("This conversation can’t be snoozed: its messages have no Message-ID to find them by again.").into());
             }
             Action::Snooze(until) => vec![What::Snooze {
-                snooze: Snooze { account: id.clone(), ids: letters().map(|l| l.s.id.clone()).filter(|i| !i.is_empty()).collect(), until: *until, at: now(), subject: t.subject.clone() },
+                snooze: Snooze {
+                    account: id.clone(),
+                    ids: letters().map(|l| l.s.id.clone()).filter(|i| !i.is_empty()).collect(),
+                    until: *until,
+                    at: now(),
+                    subject: t.subject.clone(),
+                    reach: a.reach.clone(),
+                },
                 on: true,
             }],
-            Action::Wake => match self.snoozed.iter().find(|s| s.account.eq_ignore_ascii_case(&id) && letters().any(|l| s.ids.contains(&l.s.id))) {
+            Action::Wake => match self.snoozed.iter().find(|s| s.account.eq_ignore_ascii_case(&id) && s.reach == a.reach && letters().any(|l| s.ids.contains(&l.s.id))) {
                 Some(s) => vec![What::Snooze { snooze: s.clone(), on: false }],
                 None => Vec::new(),
             },
@@ -1433,7 +1530,7 @@ impl Mail {
                 jobs.push(job);
             }
             What::Snooze { snooze, on } => {
-                self.snoozed.retain(|s| !(s.account == snooze.account && s.ids == snooze.ids));
+                self.snoozed.retain(|s| !(s.account == snooze.account && s.reach == snooze.reach && s.ids == snooze.ids));
                 if *on {
                     self.snoozed.push(snooze.clone());
                 }
@@ -1456,8 +1553,11 @@ impl Mail {
         }
         self.book_edits += 1;
         apply(Arc::make_mut(&mut self.book), &ops);
-        if !ops.is_empty() {
-            self.pending.push((jobs.clone(), ops));
+        if !ops.is_empty()
+            && let What::Flag { account, .. } | What::Move { account, .. } = what
+        {
+            let reach = self.reaches.get(account).cloned().flatten();
+            self.pending.push(Pending { account: account.clone(), reach, jobs: jobs.clone(), ops });
         }
         Ok(jobs)
     }
@@ -1472,7 +1572,7 @@ impl Mail {
                 for (job, snooze, on, send) in rx {
                     let r = store
                         .change_snoozed(|all| {
-                            all.retain(|s| !(s.account == snooze.account && s.ids == snooze.ids));
+                            all.retain(|s| !(s.account == snooze.account && s.reach == snooze.reach && s.ids == snooze.ids));
                             if on {
                                 all.push(snooze);
                             }
@@ -1528,10 +1628,12 @@ impl Mail {
             _ => None,
         };
         let send = cx.messenger();
+        let (id, reach) = (account.to_owned(), self.reaches.get(account).cloned().flatten());
         worker.ask(Job::Act {
             act,
             reply: Box::new(move |r| {
-                send.send(Msg::Done(
+                let bound = |m: Msg| Msg::Bound(id, reach, Box::new(m));
+                send.send(bound(Msg::Done(
                     job,
                     r.map(|mut d| {
                         if let Some((to, letters)) = &moving {
@@ -1540,7 +1642,7 @@ impl Mail {
                         }
                         d
                     }),
-                ));
+                )));
             }),
         });
         Some(job)
@@ -1565,9 +1667,7 @@ impl Mail {
         // after the menu opened, or directly from an agent.
         if let Action::MoveTo(to) = &action {
             let account = threads[0].account;
-            if threads.iter().any(|t| t.account != account)
-                || !self.book.accounts[account].folders.iter().any(|f| f.name == *to && !matches!(f.role, Role::Drafts | Role::Sent))
-            {
+            if threads.iter().any(|t| t.account != account) || !self.book.accounts[account].folders.iter().any(|f| f.name == *to && !matches!(f.role, Role::Drafts | Role::Sent)) {
                 let why = olo_kit::words::tr("Choose a folder in the same account as the selected conversations.").to_owned();
                 self.say(why.clone(), cx);
                 return Err(why);
@@ -1626,11 +1726,7 @@ impl Mail {
             return Err(e);
         }
         let verb = olo_kit::words::tr(action.name());
-        let name = if threads.len() == 1 {
-            format!("{verb} “{}”", threads[0].subject)
-        } else {
-            olo_kit::tr!("{} ({})", verb, threads.len())
-        };
+        let name = if threads.len() == 1 { format!("{verb} “{}”", threads[0].subject) } else { olo_kit::tr!("{} ({})", verb, threads.len()) };
         let back: Vec<What> = done.iter().rev().map(|s| self.inverse(s)).collect();
         self.record(olo_kit::undo::Purpose::Do, name.clone(), What::batch(back));
         if action.removes() {
@@ -1720,7 +1816,7 @@ impl Mail {
             let numbered: Vec<(String, u32)> =
                 t.letters.iter().filter_map(|&l| self.book.letters[l].copies.iter().find(|c| c.folder == trash && c.uid > 0).map(|c| (self.book.letters[l].key.clone(), c.uid))).collect();
             if !numbered.is_empty() {
-                out.push(Doomed { account: a.account.id(), folder: a.folders[trash].name.clone(), validity: a.folders[trash].validity, numbered });
+                out.push(Doomed { account: a.account.id(), folder: a.folders[trash].name.clone(), validity: a.folders[trash].validity, numbered, reach: a.reach.clone() });
             }
         }
         out
@@ -1730,13 +1826,19 @@ impl Mail {
     /// those, numbered as they were when asked (renumbered since, the
     /// server refuses).
     fn delete_for_good(&mut self, keys: &[String], doomed: Vec<Doomed>, cx: &mut Cx<Self>) {
-        for Doomed { account, folder, validity, numbered } in doomed {
+        for Doomed { account, folder, validity, numbered, reach } in doomed {
+            // (The account saved again while it was asked: nothing deleted
+            // by numbers that may be another message's now.)
+            if self.reaches.get(&account) != Some(&reach) {
+                self.say(olo_kit::words::tr("Nothing was deleted: the account was saved again while you were asked."), cx);
+                continue;
+            }
             let uids: Vec<u32> = numbered.iter().map(|(_, u)| *u).collect();
             if let Some(job) = self.send_act(&account, Act::Delete { folder: folder.clone(), validity, uids }, cx) {
                 let ops: Vec<Op> = numbered.iter().map(|(l, _)| Op::Move { letter: l.clone(), from: Some(folder.clone()), to: None }).collect();
                 self.book_edits += 1;
                 apply(Arc::make_mut(&mut self.book), &ops);
-                self.pending.push((vec![job], ops));
+                self.pending.push(Pending { account, reach, jobs: vec![job], ops });
             }
         }
         // (The next to look at: nothing marked read by it: Neon's review.)
@@ -1858,6 +1960,21 @@ impl Mail {
         self.refresh(cx);
     }
 
+    /// Keep the entire target until the message arrives. A bare key
+    /// from an older notification cannot identify an IMAP account.
+    fn reveal_notice(&mut self, target: &str, cx: &mut Cx<Self>) {
+        let key = target.split_once(':').map_or(target, |(key, _)| key);
+        let Some(ti) = self.book.thread(key) else {
+            self.reveal = Some(target.to_owned());
+            return;
+        };
+        self.reveal = None;
+        let (id, reach) = assistant::origin(&self.book, ti);
+        if self.reaches.get(&id) == Some(&reach) && service::target(&id, reach.as_deref(), key).as_deref() == Some(target) {
+            self.reveal(key, false, cx);
+        }
+    }
+
     /// A message shown: its conversation chosen, in a place that shows it
     /// (`quiet`: to look at, the assistant's link: nothing marked read).
     fn reveal(&mut self, key: &str, quiet: bool, cx: &mut Cx<Self>) {
@@ -1954,6 +2071,7 @@ impl Mail {
         let gathered: Arc<std::sync::Mutex<Gathering>> = Arc::new(std::sync::Mutex::new((workers.len(), Vec::new(), Vec::new())));
         for (a, within) in workers {
             let (send, gathered, words, id) = (cx.messenger(), gathered.clone(), words.clone(), a.clone());
+            let reach = self.reaches.get(&a).cloned().flatten();
             // (Keys as the book makes them: Gmail's messages sharing a
             // Message-ID by their Gmail ids too.)
             let ai = self.book.account(&a);
@@ -1966,7 +2084,10 @@ impl Mail {
                     reply: Box::new(move |r| {
                         let mut g = gathered.lock().unwrap_or_else(|e| e.into_inner());
                         match r {
-                            Ok(found) => g.1.extend(found.into_iter().map(|(folder, validity, m)| olo_mail::book::letter_key(&id, &m, &folder, validity, &shared))),
+                            Ok(found) => {
+                                let keys = found.into_iter().map(|(folder, validity, m)| olo_mail::book::letter_key(&id, &m, &folder, validity, &shared)).collect();
+                                g.1.push((id.clone(), reach, keys));
+                            }
                             Err(e) => g.2.push(format!("{}: {e}", id.split_once(':').map_or(id.as_str(), |(_, a)| a))),
                         }
                         g.0 -= 1;
@@ -1996,9 +2117,10 @@ impl Mail {
             for (id, w) in &self.workers {
                 let send = cx.messenger();
                 let id = id.clone();
+                let reach = self.reaches.get(&id).cloned().flatten();
                 w.ask(Job::Sync {
                     reply: Box::new(move |r| {
-                        send.send(Msg::Told(id, r.map_or_else(Told::Failed, Told::Synced)));
+                        send.send(Msg::Told(id, reach, r.map_or_else(Told::Failed, Told::Synced)));
                     }),
                 });
             }
@@ -2044,7 +2166,7 @@ impl Mail {
                 // its mailbox, numbering and UID, and its key.)
                 let forwards = l.copies.iter().find(|c| c.uid > 0).and_then(|c| {
                     let f = a.folders.get(c.folder)?;
-                    Some(olo_mail::store::OnServer { account: a.account.id(), folder: f.name.clone(), uid: c.uid, validity: f.validity, key: l.key.clone() })
+                    Some(olo_mail::store::OnServer { account: a.account.id(), folder: f.name.clone(), uid: c.uid, validity: f.validity, key: l.key.clone(), reach: a.reach.clone() })
                 });
                 let opening = composer::Opening::reply(&self.accounts, from, &read.mail, how, letter.to_owned(), forwards, now(), self.h24);
                 self.open_composer(opening, cx);
@@ -2226,6 +2348,14 @@ impl Mail {
             return;
         };
         let key = self.book.threads[ti].key.clone();
+        // (Only on the account, and the saved version of it, the card was
+        // made from: else a conversation of the same Message-ID in the one
+        // that took its place.)
+        let (account, reach) = &p.origin;
+        if assistant::origin(&self.book, ti) != p.origin || self.reaches.get(account) != Some(reach) || (account.starts_with("imap:") && reach.is_none()) {
+            self.set_proposal(id, assistant::State::Failed(olo_kit::words::tr("This account changed. Mail didn’t apply the suggestion.").into()));
+            return;
+        }
         match &p.kind {
             assistant::Kind::Reply(r) => {
                 // (The message it answers still where the card found it,
@@ -2604,24 +2734,7 @@ impl View for Mail {
                 // not yet on the server are put on it. Copied every time,
                 // a big store was copied whole on the window's thread at
                 // each sync.)
-                self.book_edits += 1;
-                if let Some(key) = &self.selected
-                    && book.letter(key).is_none()
-                    && let Some(repaired) = self.reading.follow(key, &self.book, &book)
-                {
-                    self.choice.replace(key, &repaired);
-                    self.selected = Some(repaired);
-                    self.places.update(Visit { place: self.settings.place.clone(), thread: self.selected.clone() });
-                }
-                self.book = if self.pending.is_empty() {
-                    book
-                } else {
-                    let mut book = Arc::unwrap_or_clone(book);
-                    for (_, ops) in &self.pending {
-                        apply(&mut book, ops);
-                    }
-                    Arc::new(book)
-                };
+                let moved = self.install_book(book);
                 self.snoozed = snoozed;
                 self.drafts = drafts;
                 // (A draft saved again since it was read, here or by
@@ -2630,14 +2743,16 @@ impl View for Mail {
                 for k in stale {
                     self.reading.forget(&k);
                 }
-                if changed_accounts || first {
+                // (An account moved to another server is the same account,
+                // by its address: what it reaches says it moved.)
+                if changed_accounts || first || moved {
                     self.connect(cx);
                 }
                 let restored = first && self.quiet_open;
                 self.refresh(cx);
                 self.quiet_open = false;
-                if let Some(key) = self.reveal.clone() {
-                    self.reveal(&key, false, cx);
+                if !self.reading_again && let Some(key) = self.reveal.clone() {
+                    self.reveal_notice(&key, cx);
                 }
                 if self.reading_again {
                     self.reading_again = false;
@@ -2697,7 +2812,17 @@ impl View for Mail {
                 self.load(cx);
                 return;
             }
-            Msg::Told(id, told) => {
+            // (From where the account was before it was moved, or from an
+            // account gone: let go of.)
+            Msg::Told(id, reach, _) if self.reaches.get(&id) != Some(&reach) => {}
+            Msg::Arrivals(id, reach, notes) => {
+                if !self.active && self.reaches.get(&id) == Some(&reach) && let Some(n) = &self.notifier {
+                    for note in notes {
+                        n.show(None, note);
+                    }
+                }
+            }
+            Msg::Told(id, reach, told) => {
                 let s = self.standing.entry(id.clone()).or_default();
                 match told {
                     Told::Progress(p) => s.progress = Some(p),
@@ -2705,20 +2830,10 @@ impl View for Mail {
                         s.progress = None;
                         s.error = None;
                         s.synced = Some(SystemTime::now());
-                        // New mail, told of (the window not in front).
-                        if !synced.new.is_empty()
-                            && !self.active
-                            && let Some(n) = &self.notifier
-                        {
-                            for (key, m) in synced.new.iter().take(5) {
-                                let note = Note::new(m.from.shown())
-                                    .body(if m.snippet.is_empty() { m.subject.clone() } else { format!("{}\n{}", m.subject, m.snippet) })
-                                    .icon("mail")
-                                    .kind(NoteKind::Important)
-                                    .action(format!("show:{key}"), olo_kit::words::tr("Show"))
-                                    .shows(["--show".to_owned(), key.clone()]);
-                                n.show(None, note);
-                            }
+                        if !synced.new.is_empty() && !self.active && self.notifier.is_some() {
+                            let check = id.clone();
+                            let origin = reach.clone();
+                            cx.work(move || service::arrivals(&check, origin.as_deref(), &synced.new), move |notes| Msg::Arrivals(id, reach, notes));
                         }
                     }
                     Told::Failed(e) => {
@@ -2726,6 +2841,14 @@ impl View for Mail {
                         s.error = Some(e);
                     }
                 }
+            }
+            Msg::Bound(id, reach, inner) => {
+                if self.reaches.get(&id) == Some(&reach) {
+                    self.message(*inner, cx);
+                } else if let Some(gone) = inner.moved() {
+                    self.message(gone, cx);
+                }
+                return;
             }
             Msg::Whole(key, rev, read) => {
                 // (Only as read at the revision it's at now: one let go of
@@ -2762,9 +2885,9 @@ impl View for Mail {
                 }
                 // (A job's changes all back, or one gone wrong: no longer
                 // put on what's read.)
-                if let Some(i) = self.pending.iter().position(|(jobs, _)| jobs.contains(&job)) {
-                    self.pending[i].0.retain(|j| *j != job);
-                    if self.pending[i].0.is_empty() || result.is_err() {
+                if let Some(i) = self.pending.iter().position(|p| p.jobs.contains(&job)) {
+                    self.pending[i].jobs.retain(|j| *j != job);
+                    if self.pending[i].jobs.is_empty() || result.is_err() {
                         self.pending.remove(i);
                     }
                 }
@@ -2812,6 +2935,9 @@ impl View for Mail {
             }
             Msg::Searched(words, found, wrong) => {
                 self.searching_servers = false;
+                // (Only what was found in an account still the saved
+                // version it was asked of.)
+                let found: Vec<String> = found.into_iter().filter(|(a, reach, _)| self.reaches.get(a) == Some(reach)).flat_map(|(_, _, keys)| keys).collect();
                 let n = found.len();
                 self.found = Some((words, found));
                 if wrong.is_empty() {
@@ -2864,7 +2990,12 @@ impl View for Mail {
                 let _ = self.act(&keys, action, cx);
                 return;
             }
-            Msg::Reveal(key) => return self.reveal(&key, false, cx),
+            Msg::Reveal(target) if !target.contains(':') => return self.reveal_notice(&target, cx),
+            Msg::Reveal(target) => {
+                // An IMAP click can beat the settings change notification.
+                self.reveal = Some(target);
+                self.load(cx);
+            }
             Msg::Look(key) => return self.reveal(&key, true, cx),
             Msg::Sent(answered, outstanding) => {
                 // (The message answered, marked so in its own account,
@@ -2891,7 +3022,14 @@ impl View for Mail {
                         // silence: Neon's review.)
                         // (Each counted as a message being sent till it's
                         // done: Quit and upgrades wait for it.)
-                        if let (Some(raw), Some(w)) = (filing.sent, self.workers.get(&filing.account)) {
+                        // (Only where the account still reaches the server it
+                        // was sent through: never filed on one it moved to.
+                        // Never sent again, whatever happens here.)
+                        let moved = self.reaches.get(&filing.account) != Some(&filing.reach);
+                        if moved && filing.sent.is_some() {
+                            self.say(olo_kit::words::tr("A message sent couldn’t be put in Sent: the account was moved to another server since it was sent."), cx);
+                        }
+                        if let (false, Some(raw), Some(w)) = (moved, filing.sent, self.workers.get(&filing.account)) {
                             let send = cx.messenger();
                             let held = composer::Held::new(&composer::SENDING);
                             w.ask(Job::Append {
@@ -2899,6 +3037,7 @@ impl View for Mail {
                                 raw,
                                 flags: vec!["\\Seen".into()],
                                 replacing: None,
+                                through: filing.secret.clone(),
                                 reply: Box::new(move |r| {
                                     drop(held);
                                     if let Err(e) = r {
@@ -2910,7 +3049,11 @@ impl View for Mail {
                         }
                         // (Its draft's copy and its copies in other accounts'
                         // Drafts, each let go of in its own account.)
-                        for old in filing.draft.into_iter().chain(filing.left) {
+                        // (Only where the account still reaches the server
+                        // each was put on: on another, its numbers may be
+                        // another draft's.)
+                        let here: Vec<_> = filing.draft.into_iter().chain(filing.left).filter(|old| self.reaches.get(&old.account).is_some_and(|r| *r == old.reach)).collect();
+                        for old in here {
                             let act = Act::Delete { folder: old.folder.clone(), validity: old.validity, uids: vec![old.uid] };
                             if let Some(job) = self.send_act(&old.account, act, cx) {
                                 self.holding.insert(job, composer::Held::new(&composer::SENDING));
@@ -3073,12 +3216,15 @@ impl View for Mail {
                 }
             }
             "select-none" => self.select(None, cx),
-            "choose-cursor" => self.choose(|l, n| {
-                if l.cursor().is_none() && n > 0 {
-                    l.move_cursor(0);
-                }
-                l.toggle_cursor();
-            }, cx),
+            "choose-cursor" => self.choose(
+                |l, n| {
+                    if l.cursor().is_none() && n > 0 {
+                        l.move_cursor(0);
+                    }
+                    l.toggle_cursor();
+                },
+                cx,
+            ),
             "reply" => self.reply(composer::How::Reply, cx),
             "reply-all" => self.reply(composer::How::ReplyAll, cx),
             "forward-message" => self.reply(composer::How::Forward, cx),

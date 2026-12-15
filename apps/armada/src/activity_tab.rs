@@ -42,7 +42,7 @@ const GATHER: Duration = Duration::from_millis(400);
 const PAGE: u32 = 100;
 
 /// What the list shows: its filter's choices, in the menu's order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Filter {
     #[default]
     All,
@@ -240,7 +240,7 @@ pub enum ActivityMsg {
     /// Saving ended: why it stopped short, if it did, and whether the person stopped it.
     SavingEnded(Option<String>, bool),
     /// The host's answer to an archive or a removal, and what to say of it.
-    Done(Result<(), String>, String),
+    Done(u64, Result<(), String>, String),
     /// The preview split divider was dragged or double-clicked.
     SplitMoved,
     /// An async preview load finished or a picture preview was clicked.
@@ -357,6 +357,12 @@ fn activity_line(item: &ActivityItem, wording: &olo_armada_proto::activity::Acti
         W::HostHeld { target, screens } => {
             let line = tr!("Agent Screens will update to {} when the running screens stop.", release_name(target));
             if screens.is_empty() { line } else { tr!("{} · {}", line, screens.join(", ")) }
+        }
+        W::HostFailed { target, reason } if reason == olo_armada_proto::release::SCREENS_MISSING => {
+            tr!("Agent Screens is missing after the update to {}. Choose Set Up Agent Screens in Olo Agent Armada.", release_name(target))
+        }
+        W::HostFailed { target, reason } if reason == olo_armada_proto::release::SCREENS_NEWER => {
+            tr!("Agent Screens is newer than {}. Keep the installed release.", release_name(target))
         }
         W::HostFailed { target, reason } => tr!("Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.", release_name(target), words::of_said(reason)),
         W::CodexMenu { outcome } => codex_menu(Some(outcome), &item.line)?.to_owned(),
@@ -670,6 +676,8 @@ impl ArmadaApp {
         if self.activity.tree_id == self.active_tree && self.activity.host == host {
             return;
         }
+        self.activity.asking = false;
+        self.activity.again = false;
         self.activity.tree_id = self.active_tree.clone();
         self.activity.host = host;
         self.activity.items.clear();
@@ -683,7 +691,9 @@ impl ArmadaApp {
         self.activity.confirm = None;
         self.activity.preview.clear();
         self.activity_sync_rows();
-        self.activity_ask(false, cx);
+        if !self.bringing_activity() {
+            self.activity_ask(false, cx);
+        }
     }
 
     /// Whether event `ev` may change the Activity list: an event that is an item of it (a
@@ -764,7 +774,7 @@ impl ArmadaApp {
     }
 
     /// The order the list is asked in: the person's, where the host sorts.
-    fn activity_order(&self) -> Option<ActivitySort> {
+    pub(super) fn activity_order(&self) -> Option<ActivitySort> {
         self.activity.sort.filter(|_| self.activity_sorts())
     }
 
@@ -821,9 +831,11 @@ impl ArmadaApp {
 
     fn activity_listed(&mut self, conn: Weak<ArmadaConn>, asked: Asked, page: Result<ActivityPage, String>, cx: &mut Cx<Self>) {
         let Asked { tree, filter, sort, past } = asked;
+        if !self.still_connected_by(&conn) {
+            return;
+        }
         self.activity.asking = false;
-        let current = self.conn.as_ref().is_some_and(|c| Weak::ptr_eq(&Arc::downgrade(c), &conn));
-        if current && self.activity.tree_id.as_deref() == Some(tree.as_str()) && self.activity.filter == filter && self.activity_order() == sort {
+        if self.activity.tree_id.as_deref() == Some(tree.as_str()) && self.activity.filter == filter && self.activity_order() == sort {
             match page {
                 Ok(page) => self.activity_took(page, past, cx),
                 // (Said where the list is; the last list stays.)
@@ -861,7 +873,7 @@ impl ArmadaApp {
 
     /// A page taken: the list (or its older part), what is new said in a note, and, in
     /// front, seen.
-    fn activity_took(&mut self, mut page: ActivityPage, past: bool, cx: &mut Cx<Self>) {
+    pub(super) fn activity_took(&mut self, mut page: ActivityPage, past: bool, cx: &mut Cx<Self>) {
         let pane = &mut self.activity;
         pane.checked = Some(chrono::Local::now().time());
         // (Nothing listed from part of the host's history, nor taken for listed: what was
@@ -988,13 +1000,14 @@ impl ArmadaApp {
     /// The person's marks put on events `seqs` on a worker; said, where `said`.
     pub(crate) fn activity_mark(&mut self, seqs: Vec<u64>, seen: Option<bool>, archived: Option<bool>, said: Option<String>, cx: &mut Cx<Self>) {
         let (Some(conn), Some(tree)) = (self.conn.clone(), self.activity.tree_id.clone()) else { return };
+        let project = self.project_generation;
         cx.work(
             move || match conn.call(Request::ActivityMark { tree_id: tree, seqs, seen, archived }) {
                 Ok(ResponseData::Ok) => Ok(()),
                 Ok(_) => Err(olo_kit::tr!("The host’s answer wasn’t understood.").to_owned()),
                 Err(e) => Err(olo_kit_base::words::of_said(&e).to_string()),
             },
-            move |answer| Msg::Activity(ActivityMsg::Done(answer, said.unwrap_or_default())),
+            move |answer| Msg::Activity(ActivityMsg::Done(project, answer, said.unwrap_or_default())),
         );
     }
 
@@ -1067,7 +1080,7 @@ impl ArmadaApp {
     }
 
     /// The list's selection, from the items selected (the rows move as items come and go).
-    fn activity_sync_rows(&mut self) {
+    pub(super) fn activity_sync_rows(&mut self) {
         self.activity.who_names = self.activity.items.iter().filter_map(|i| who_of(i).map(|w| (w.to_owned(), is_persons(i)))).collect();
         let rows: Vec<u64> = self.activity.items.iter().map(|i| i.seq).collect();
         let listed: std::collections::HashSet<u64> = rows.iter().copied().collect();
@@ -1276,12 +1289,13 @@ impl ArmadaApp {
                 let (Some(ids), Some(conn)) = (self.activity.confirm.take(), self.conn.clone()) else { return };
                 let said = olo_kit::words::count(ids.len() as u64, "1 file removed from the host.", "{n} files removed from the host.");
                 let tree_id = self.activity.tree_id.clone().unwrap_or_default();
+                let project = self.project_generation;
                 cx.work(
                     move || match conn.call(Request::DeliveryRemove { tree_id, item_ids: ids }) {
                         Ok(_) => Ok(()),
                         Err(e) => Err(olo_kit_base::words::of_said(&e).to_string()),
                     },
-                    move |answer| Msg::Activity(ActivityMsg::Done(answer, said)),
+                    move |answer| Msg::Activity(ActivityMsg::Done(project, answer, said)),
                 );
                 cx.invalidate();
             }
@@ -1314,12 +1328,13 @@ impl ArmadaApp {
                     say(self, olo_kit::tr!("Saved in {}.", folder.display()), false, cx);
                 }
             }
-            ActivityMsg::Done(Ok(()), said) => {
+            ActivityMsg::Done(project, ..) if project != self.project_generation => {}
+            ActivityMsg::Done(_, Ok(()), said) => {
                 if !said.is_empty() {
                     say(self, said, false, cx);
                 }
             }
-            ActivityMsg::Done(Err(why), _) => say(self, why, true, cx),
+            ActivityMsg::Done(_, Err(why), _) => say(self, why, true, cx),
             ActivityMsg::SplitMoved => cx.invalidate(),
             ActivityMsg::Preview(pmsg) => self.activity_preview_message(pmsg, cx),
         }
@@ -1779,6 +1794,31 @@ fn next_part(listed: &[ActivityItem], sorted: bool, page: ActivityPage) -> (Vec<
     (next, more)
 }
 
+// Locate the exact event before moving the window. Activity groups
+// messages and other events, so a former row can now be part of another.
+pub(super) fn visit_page(conn: &ArmadaConn, tree_id: String, filter: Filter, sort: Option<ActivitySort>, seq: u64) -> Result<Option<ActivityPage>, ()> {
+    let ask = |before_seq, skip| {
+        let req = Request::ActivityList { tree_id: tree_id.clone(), kinds: filter.kinds(), archived: filter == Filter::Archived, before_seq, limit: ACTIVITY_PAGE_MAX, news_after: None, sort, skip };
+        match conn.call(req) {
+            Ok(ResponseData::Activity(page)) if page.reading.is_none() => Ok(page),
+            _ => Err(()),
+        }
+    };
+    let mut page = ask(None, 0)?;
+    loop {
+        if page.items.iter().any(|i| i.seq == seq || i.seqs.contains(&seq)) {
+            return Ok(Some(page));
+        }
+        if !page.more || page.items.is_empty() || page.items.len() >= ACTIVITY_REACH {
+            return Ok(None);
+        }
+        let (before, skip) = page_after(&page.items, sort.is_some());
+        let (next, more) = next_part(&page.items, sort.is_some(), ask(before, skip)?);
+        page.items.extend(next);
+        page.more = more;
+    }
+}
+
 /// What a note of several new items says.
 /// A note of several of Agent Pins' (pinned, changed, asking): how many, and from whom.
 fn many_pins(arrivals: &[Arrival]) -> (String, String) {
@@ -1824,6 +1864,10 @@ mod tests {
         let agent = || "studio".to_owned();
         let settings = |keys: &[&str]| W::ChangedSettings { handle: agent(), settings: keys.iter().map(|k| k.to_string()).collect() };
         let mut cases = vec![
+            (
+                "Agent Screens is missing after the update to v2026.12.10. Choose Set Up Agent Screens in Olo Agent Armada.",
+                W::HostFailed { target: "v2026.12.10".into(), reason: "the helper ended without leaving Agent Screens in place (no bin/olo-screen)".into() },
+            ),
             ("dana pressed “Send” on the pin “Notes”", W::Pressed { action: "Send".into(), title: "Notes".into() }),
             ("dana gave studio its own command: check", W::Command { handle: agent(), text: "check".into() }),
             ("dana sent studio a message", W::Message { handle: agent(), text: String::new() }),

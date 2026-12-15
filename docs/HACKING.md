@@ -1859,7 +1859,11 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   overview, Twitcher, keyboard hints or upgrade veil. It must not be
   minimized, rolled up, behind another tab, on a workspace no display
   shows or still undrawn, and the screen must be unlocked, awake and
-  free of the screen saver. app_server (surface_sight.rs) works it out
+  free of the screen saver. A workspace slide counts as off screen on
+  that display until it settles. The window can still appear in the
+  frame, but Camera's Cancel button cannot take a click. A presented
+  slide ends a shown watch even if the workspace springs back.
+  app_server (surface_sight.rs) works it out
   when it draws a frame for the display showing a watched window, and
   tells it when that frame is presented; with no watch it does nothing
   for it. A client holds at most 4 watches, and app_server 32 in all.
@@ -4392,9 +4396,13 @@ it.
   rows (it scrolls with them), in a box where the cell is and as big
   (`ListModel::cell_bounds(columns, row, column)`, as the person
   arranged the columns: keep it inside, a longer name scrolling in its
-  field): a name edited in place. A press anywhere on that cell is its,
-  not the list's (a click in the field puts the caret there and the
-  keyboard stays in it). `no_header()` shows the rows
+  field): a name edited in place, or a row's own button (an IMAP
+  account that can't sign in has Edit Account… over its Status cell).
+  Called again, another cell gets one too. A press anywhere on such a
+  cell is its, not the list's (a click in the field puts the caret
+  there and the keyboard stays in it). A row of two lines, a name over
+  a smaller line, is `style::TWO_LINE_ROW` tall, its lines centred at
+  `style::two_line_centres(cell.bounds)`. `no_header()` shows the rows
   alone (a list of things, not of columns: Passwords' items), its
   frame's line along their top; a cell drawn by hand (an icon and two
   lines) says its text to agents with `cell.say(text)`.
@@ -4662,6 +4670,13 @@ it.
   tone on that neutral fill in its own frame (a success's and a
   failure's tint, set among a pin's blocks, read as a pink or green
   strip), a Status to agents: Armada's pin `callout`),
+  `widgets::alert_card(tone, title, detail, actions)` (a question asked
+  in place, beside what it is about, as an inline confirmation is:
+  BeOS's alert set into the view, the tone's 32-point mark, a bold
+  title, the consequence, `actions` (a `button_row`, the safe answer the
+  default) on the right under them, on `Tone::fill` in 1 point of the
+  tone's ink, its words wrapped, an "Alert" to agents: Preferences' IMAP
+  tab's Remove Account),
   `widgets::countdown_box(lead, text, id, on_stop)` (something about
   to be done by itself, with Stop: a small panel of one line, edged as
   a button is, 6 points of padding all round, `lead` (a mark) before
@@ -4848,7 +4863,9 @@ it.
   and End once it has the keyboard; `on_change` gets each value. Its
   label gives way to its value, cut short with "…" (the whole in a tip)
   where the two don't fit: Performance's Watchdog pairs met in German,
-  Spanish and French.
+  Spanish and French. Agents get its `value_text` as its value, or the
+  number when it has none, because a stepped slider's position is only
+  an index.
 - `file_panel::show(cx, title, FilePanel::open(dir) / save(dir, name) /
   folder(dir), on_done)`: the shared Open, Save and folder panels (see
   "What every app does the same way"), in a dialog window of their own; `on_done` gets an
@@ -5297,7 +5314,8 @@ it.
   History list sits.
 - `style::spinner(window, centre, radius, colour)` (a busy spinner, a
   turning arc as a GPU ring slice; ask for the next frame while it
-  shows),
+  shows; beside a line of text, in a box `style::SPINNER_SIZE` square
+  with half that for its radius),
   `widgets::check_box_look` (a check box's look alone, for one drawn in
   a canvas: a task list's), `TextField::font(font)` and `max_len(n)`.
 - `WindowCx::set_input_region(Some(rectangles))` lets a click outside the
@@ -7029,8 +7047,11 @@ build's (`upgraded`: app_server reloaded if it's new, the rest nudged,
 the session re-executing if it is). The download is removed once in
 place. A release from before 2026.11.17's next has no `olo-release`:
 its session offers nothing until Setup installs one that has. Installer
-(`apps/installer`), Armada host setup (`apps/armada/src/host_setup.rs`),
-and `crates/rex-link` always use the official repository (`benmyles/olo`).
+(`apps/installer`) and Armada host setup's own downloads
+(`apps/armada/src/host_setup.rs`) always use the official repository
+(`benmyles/olo`). Agent Screens' install (`olo screen install`,
+`crates/rex-link`) uses the repository that publishes the release it is
+asked for ("Olo on a host", below).
 Tested: `olo_release`'s `a_release_found_and_installed_as_an_upgrade`,
 `release_summary_reading_and_sanitization`,
 `release_notes_check_validates_summary_and_rejects_bad_notes`,
@@ -9961,7 +9982,7 @@ lint at a time).
   `go-keyring-base64:` values decoded). Test the keyring parts with
   `tools/dev/private-keyring` (`github::tests::tokens_from_a_keyring`).
   The tabs are a provider's or a service's each: Google, Fastmail,
-  CalDAV, GitHub, Telegram (Ben, 2026-11-18; the Mail & Calendars tab,
+  CalDAV, IMAP, GitHub, Telegram (Ben, 2026-11-18; the Mail & Calendars tab,
   which mixed providers, is gone). Mail reads the Google accounts ticked
   for Mail (see "Google accounts") and the Fastmail accounts ticked for
   it (below), looked in for one-time codes (see "Codes sent by mail").
@@ -9998,7 +10019,50 @@ lint at a time).
   every list, its mail looked for at Google. **CalDAV** (`caldav.rs`):
   calendars on other servers (Nextcloud, iCloud with an app-specific
   password), added with the server's address, a name and a password,
-  tried first, kept in `calendar-accounts.json`.
+  tried first, kept in `calendar-accounts.json`. **IMAP** (`imap.rs`,
+  `imap_dialog.rs`): Mail's accounts on other IMAP and SMTP servers
+  (mailbox.org, Posteo, iCloud, a domain of one's own; see "Mail's
+  engine", `servers` and `discover`). The tab lists them in a column
+  list of a fixed three rows of two lines each (`style::TWO_LINE_ROW`).
+  A healthy row is quiet: "Name · address" over its incoming server,
+  how it stands in the Status column. One that can't sign in, first in
+  the list, reads "Name · Can't sign in" in error red over the reason
+  in grey, said once, and has Edit Account… over its Status cell
+  (`over_cell`). The reason is the refusal's kind in the person's
+  language (`imap::said` of an `olo_mail::Failed`), with only the
+  code of the server's reply for a refused sign-in (`auth_code`:
+  IMAP's `AUTHENTICATIONFAILED` and the other codes of RFC 5530, SMTP's
+  reply code and an enhanced code of the same class, `535 5.7.8`; its
+  words may echo what was sent). Any answer to a sign-in but OK, in any
+  case, garbled or not, is kept by those codes alone
+  (`Session::refusal`; SMTP's `signed_in`), and this side's own
+  errors (a connection lost) are kept apart. A row stays until its Remove is saved; where the list
+  or the keyring refuses, why is said under the list in error red. Below are Add an IMAP Account…,
+  Edit Account…, Remove Account, `Checked HH:MM` and Check Again.
+  Remove Account is confirmed under the list in a `widgets::alert_card`
+  (Cancel the default, for Return and Escape); each account is tried as
+  the panel opens and on Check Again, on a worker
+  (`servers::try_servers`: both servers signed in to, nothing sent),
+  and the tab follows `mail-imap.json`. Each check is numbered: a newer
+  one, or the tab going, stops an older one at its next account, and
+  nothing it found after that is shown. An account is added or edited
+  in a dialog of its own, not in the tab, so neither changes height
+  and the window never jumps: every field is there from the start, the server fields
+  disabled until Continue has looked for them (`discover` on a thread,
+  each step said in a status block of three lines with a spinner and
+  Stop). Add Account signs in to both servers first, with a spinner
+  and a Stop that goes back to the servers as they were (the answer of
+  the try stopped is let go of when it comes), and only then
+  keeps the password (`keep_account_password`, under the account's id)
+  and the account. A refusal frames the field it is about in red, found
+  by its kind (`Trouble`), never by its words. Port
+  143 is refused before anything is tried, except on this computer,
+  where Security reads "None, on this computer". A certificate the system
+  doesn't trust is asked about in an alert (its subject, issuer, expiry
+  and SHA-256; Cancel the default), and trusting it pins it on that
+  server's endpoint. Mail's Add an Account… opens this tab with the
+  dialog over it (`olo-preferences integrations --tab IMAP
+  --add-imap-account`).
 * Tracker (`tracker.rs`) sets `Settings::tracker` (the view new folder
   windows open in); its icon is Tracker's own, as in Haiku.
 * Terminal (`terminal.rs`) sets `Settings::terminal`: where New
@@ -10134,8 +10198,14 @@ lint at a time).
   `power.lock_on_display_off` and `power.lock_when_away_seconds` through
   `get_settings` and `set_settings`. Both saver timers count from the
   last input. The saver can lock the screen only while running and
-  only once both intervals have passed. Turning off the displays stops
-  the saver. The display-off lock works independently.
+  only once both intervals have passed, so the "Lock after" slider
+  starts at the saver's time, and a smaller `lock_minutes` shows as the
+  saver's time. Its Reset still compares the saved `lock_minutes` with
+  the default (`Ui::slider_with_probe`). Turning off the displays stops
+  the saver. The display-off lock works independently. The Displays
+  box shows the display timeout on battery and plugged in. On a
+  computer with no battery (no `policy.percent` in app_server's power
+  status) it shows only the plugged-in time.
 * Password Manager opens with `olo-preferences security --tab
   "Password Manager"`. The old tab name `Passwords` and the `privacy`
   argument still work. `olo-preferences passwords` opens Olo Passwords
@@ -10158,6 +10228,10 @@ lint at a time).
   1Password. Olo provides its own `op`
   link only while `manager` is `"olo"` and `op_cli` is set. Switching
   managers keeps the choice. Programs can still open Olo Passwords.
+  Weather reads an `op://` reference from the manager chosen: from
+  1Password through its app (`onepassword::resolve_here`) when
+  `manager` is `"1password"`. A key Weather kept itself stays in Olo
+  Passwords, where it was kept.
 * At sign-in, olo-session keeps any inherited `SSH_AUTH_SOCK`, even
   an empty value. Otherwise, if `security.passwords.ssh_agent` is on,
   it sets the socket for this display's Olo Passwords or
@@ -10498,6 +10572,16 @@ lint at a time).
   else the connector; `OutputInfo::key`), so they follow a monitor to
   another port; always go through `DisplaySettings::config` /
   `config_mut`, which also read and migrate older connector entries.
+  In Preferences ▸ Display, “Use as” offers “Off” when another screen
+  can stay on. Send `ConfigureOutput` with `enabled: false` and an empty
+  mirror name to switch a screen off. Use `enabled: true` to bring it
+  back. `OutputInfo::off` tells which screens are off. List them in
+  Display so people can turn them on again. Use `in_desktop()` to find
+  screens that can take windows, a Deskbar or keyboard focus.
+  app_server keeps each screen’s position and the main display for its
+  return. It only removes a screen after the driver accepts the request.
+  If unplugging a monitor would leave every screen dark with the lid
+  open, Olo lights one until another comes back.
   Mirroring: `OutputConfig::mirror` names the source's key (`Some("")`
   means extend). `desktop::apply_mirroring` takes a mirror out of the
   Space into `State::mirrors` (so windows, the pointer and layers never
@@ -11081,7 +11165,17 @@ in `tick`, not while switching), so ⌘Tab goes back and forth between the
 last two apps wherever they are and ⌥Tab between the last two here (the
 apps on the workspaces showing, every display's); ←/→
 walk the chosen row and ↑/↓ go to the row above or below (its most
-recent first). Twitcher's keys are shortcuts of the profile (Switch
+recent first). In the app switcher, Down on the bottom row opens App
+Overview for the selected app. Twitcher restores the original workspace
+and focus first, so Escape returns there. A minimized window visible
+only for the preview does not count. If no window would remain, or
+Rescue prevents opening App Overview, Twitcher keeps the selection.
+On success the keymap ends switching but keeps any keys still held.
+Releasing Command leaves App Overview open. After Escape, Command
+with Left works in the original window again. In the window switcher
+(Command with Grave), Down only moves between rows.
+
+Twitcher's keys are shortcuts of the profile (Switch
 Applications ⌘Tab, Alt+Tab on Windows, Ctrl+Tab on BeOS; Switch
 Applications Here ⌥Tab; Switch Windows ⌘\`), and the keymap keeps the
 modifiers of whichever began switching (`keymap::Switching`): letting go
@@ -11385,8 +11479,8 @@ step aside (`Overview::moving`). Agents read the pane as
 A click on a window, its letter or Return makes it the active window on
 its workspace (`close_overview(Some)` calls `restore_visible_tab`). Esc, its
 shortcut again or a click on nothing leaves everything as it was. Keys go to it before
-the keymap (`overview_key`, swallowing their releases too), except its
-own shortcut and modifiers; clicks on Deskbar and other layers over it
+the keymap (`overview_key`, swallowing their releases too), except
+either overview's shortcut and modifiers; clicks on Deskbar and other layers over it
 go through, and anything else that chooses a window or a workspace
 meanwhile (Deskbar, an agent) makes it step aside next frame
 (`overview_interrupted`), gliding back to the desktop as it is then.
@@ -11399,6 +11493,51 @@ window's frame, workspace, letter and whether it is chosen. The frame
 still bounds the picture alone. The `title` field gives the full name
 behind the caption. The bench
 (`tools/dev/bench`) times its frames opening, walked and leaving.
+
+App Overview (⌃↓ on every keyboard profile, `Shortcut::AppOverview`)
+shows one app's windows across workspaces. It uses the focused window's
+app, and so do three fingers down (below, "The touchpad"). The Palette
+uses the window it opened over. An agent can name a
+window in `RunShortcut` or send
+`{"type":"overview","show":true,"app":APP_ID}`.
+`OverviewInfo::app` identifies the filter. If the app ID is empty or
+the app has no windows to show, the shortcut does nothing and the
+overview stays closed (`shown: false`).
+
+When a shortcut uses a window, `RunShortcut` answers "no such window"
+if the named window has closed, even if another workspace still lists
+it. This applies to `acts_on_window` shortcuts, moving focus, swapping
+the main window, taking a screenshot
+of a window, cascading the other windows or fanning them out. Without
+a window ID, Focus and Swap Main can still use a named display. The
+Palette sends a window ID even for global shortcuts such as Lock.
+These still run.
+
+Both overviews show a group as one thumbnail and omit minimized
+windows. App Overview keeps a pane for each workspace with a matching
+window and for the workspace each display shows. New Workspace always
+leads to an empty workspace. Drag a thumbnail there to move its window.
+When a window closes, changes app or moves, `overview_names_changed`
+checks which windows and workspaces belong in the view before packing
+them again. A new name or emoji changes only the caption. If the
+selected window goes away, Return picks the nearest remaining one.
+A press stays a click until the pointer moves far enough from where
+it started. During a drag the same point on the thumbnail stays under
+the pointer even when the layout changes.
+
+Either shortcut dismisses either overview. Neither opens over the
+lock screen, Twitcher or Olo Rescue, or during a pointer or touch
+grab. Opening an overview cancels a workspace swipe in progress.
+When the last matching window disappears, App Overview closes and
+the rest of a downward swipe cannot reopen the full Overview.
+
+`tests/app_overview.rs` drives a private headless display with Wayland
+clients. The two-display tests in `overview::tests` and
+`input_handler::swipe_input_tests` also cover changes during a gesture,
+a closed window's shortcuts, Rescue and Lock. Run the latter two checks
+in the test process, where `start_rescue_app` and `ensure_locker` skip
+launching programs. A headless server can find the real programs
+beside its executable even with an empty PATH.
 
 ## Key repeat (app_server key_repeat.rs; Olo's smithay; the kit's Wayland client)
 
@@ -11518,8 +11657,11 @@ in a box of its own with the row's settings. "Press 🌐 alone to show
 emoji" is one setting for every Apple keyboard, so it is shown once,
 in the first box with the row. "Use F1, F2, etc. as standard function
 keys" is each keyboard's. `OLO_KEYBOARDS_DEMO=1` lists the layout lint's
-made-up keyboards (a MacBook's own and the A2520, both with the row),
-to look at headless; `ui_lint_keyboards_tab` lints the tab with them.
+made-up keyboards (a MacBook's own and the A2520, both with the row; with
+`OLO_KEYBOARDS_DEMO=asus`, an ASUS laptop's own with the A2520 plugged
+into it) to look at headless. `ui_lint_keyboards_tab` lints the tab with
+each, and the settings index is made from both (all three on one tab
+would not fit the smallest screen).
 
 **The power button** (Preferences ▸ Keyboard ▸ Power Button, Ben
 2026-11-08; `olo_protocol::power_button`, app_server's
@@ -11698,6 +11840,72 @@ thirteenth shortcut (`defaults_never_clash` checks the limit). Give
 each new heading a translation in every catalog under `data/words`.
 Settings refer to shortcuts by ID, so moving a shortcut to another
 group preserves its keys.
+
+**Command shortcuts** start programs from Preferences ▸ Keyboard ▸
+Shortcuts. Choose Add Command…, enter a name and program, then record
+the keys. Add a Second Key makes a group. Click a row under Commands
+to change or remove it. The list searches names and keys. A command
+can replace a desktop shortcut. Preferences names the action before
+you confirm. Removing the command gives that action its keys back.
+The same list applies to every profile, subject to each profile's
+reserved keys. An older app_server can still handle the other settings.
+Preferences leaves Add Command… unavailable if the server cannot
+read commands.
+
+Each `CommandShortcut { name, command, keys }` maps to
+`Shortcut::Command(n)`. The launcher splits the program and arguments
+with `shlex` (quotes and backslashes). Use a script for variables,
+globs or pipes. A worker starts the program directly in its own
+process group, connects standard streams to the null device and reaps
+the child. `session_env` passes the session's paths, locale, bus,
+`WAYLAND_DISPLAY` and `OLO_SOCKET`. An Agent Screen keeps its
+`OLO_SCREEN`, browser profile (`CHROME_CONFIG_HOME`) and sound
+route (`PULSE_SERVER`), including mute.
+
+`shortcuts::refuse_command_keys` reserves Lock, Palette and Activity
+Monitor in the current profile. It also protects Escape, modifiers
+alone, Rescue, emergency quit (Ctrl+Alt+Backspace) and text consoles
+(Ctrl+Alt+F1 to F12). Start with Ctrl, Alt or Cmd, or use F1 to F24,
+Print or a spare launch key. Right Alt stays available for typing.
+The second key must leave protected shortcuts and their prefixes free,
+both with the first key's modifiers held and with them released.
+`bindings_with` checks again when the profile changes.
+
+`commands_live` prevents a command from starting while the screen is
+locked, during Rescue, while a layer or popup takes the keyboard or
+while the focused window inhibits shortcuts. Changes to focus, grabs
+or bindings can cancel a pending group. The login session
+(`olo-session --greeter`, which sets `OLO_GREETER`) skips commands.
+Synthetic input can trigger commands under the same rules.
+
+app_server keeps `~/.config/olo/commands.json` beside `app_server.json`.
+With `OLO_APP_SERVER_SETTINGS`, it uses the settings file's stem,
+so a named screen has `NAME-settings.commands.json`. Stopping the
+screen keeps that file. Deleting the screen removes it under the
+lifecycle lock. Only a missing file permits migration from the older
+`keyboard.commands` field. Migration copies the list and can retry a
+failed write on the next start. A malformed or unreadable file gives
+no commands. A worker checks programs at startup. A missing program
+or bad quoting leaves that row's keys free. The check looks for an
+executable file. A program can still fail to start or disappear later.
+
+`GetSettings` and `SetSettings` leave the command list alone. Help
+uses `CommandKeys` for active names and keys only. Clients with access
+to app_server's socket can read full arguments with `Commands` and
+replace the whole list with `SetCommands` (an empty list clears it).
+Keep secrets out of arguments. Only one save runs at a time. A worker
+checks the list and writes an exclusive temporary file with mode
+0600 in the same folder, then renames it into place. app_server
+updates bindings before replying. A rejected list or failed write
+leaves the previous shortcuts active.
+
+A script can send the request on app_server's socket:
+
+```json
+{ "type": "set_commands", "commands": [ { "name": "Speak Selection",
+  "command": "/opt/tts-server/venv/bin/python3 /opt/tts-server/tts_client.py",
+  "keys": ["Cmd+Q"] } ] }
+```
 
 Preferences ▸ Keyboard ▸ Shortcuts lists them and every app's; clicking one sends
 `Request::RecordShortcut`, and app_server takes the next key with its
@@ -13021,9 +13229,26 @@ connection's button), goes nowhere. Without a refusal a release goes
 as asked, whoever pressed (`tsession down` and `up` are two
 connections), and a connection that ends leaves what it put down down,
 unless it owns its input (`Request::OwnInput`: let go when it ends). `SyntheticEvent::Swipe { fingers, dx, dy }` is a touchpad's
-swipe, begun, moved and ended at once (pointer-gestures), for agents
-and tests: a kit window takes one of three fingers or more, sideways,
-as the mouse's Back or Forward (below, "The touchpad").
+swipe, begun, moved and ended at once, for agents and tests; `SwipeBegin
+{ fingers }`, `SwipeMove { dx, dy, ms }` and `SwipeEnd { cancelled, ms }`
+make one a step at a time, so a test can look at the screen with the
+fingers still down. A synthetic swipe keeps its own time: each move and
+the lift come `ms` after the event before (100 unless given), so a test
+flicks exactly, however fast its requests arrive. `SwipeEnd { cancelled:
+true }` calls a swipe off: what it held goes back as it was when it
+began, with no flick, and a window's is sent as called off. A connection
+that owns its input and ends mid-swipe calls its swipe off the same way
+(`ipc::HeldInput::Swipe`), but only its own. A swipe is its hand's
+(`swipe::Hand`): the touchpad's, a connection's that owns its input, or
+the one hand every other connection shares, as their keys and buttons
+are (`tsession` sends each step on a connection of its own). Only that
+hand moves the swipe and ends it, and a move or lift that comes late
+from a hand whose swipe a newer begin took over does nothing: it leaves
+the owner that has the swipe holding it too (`owners_after`), so that
+owner going still calls it off. app_server keeps the swipes it uses
+(workspaces and the Overview, below, "The touchpad") and the window
+under the pointer gets the rest: a kit window takes one of three fingers
+or more, sideways, as the mouse's Back or Forward.
 
 ## Shortcuts of two parts (olo_protocol::shortcuts::Keys, app_server chord.rs, the palette's chord.rs)
 
@@ -13580,9 +13805,17 @@ response. `OLO_AI_BASE_URL` sends every call to a fake server instead:
 
 Logind decides whether to sleep. Olo watches its `LidClosed` property
 without polling and reads the switch again on wake or when logind returns.
-With Stay Awake set to keep running with the lid shut, the computer stays
-awake and the built-in panels stay dark. One switch covers every built-in
-panel because Olo cannot tell which panel is under the lid.
+While an outside display is connected, Olo holds logind's
+`handle-lid-switch` block inhibitor. The inhibitor stays held when Olo
+turns the displays off for idleness or when one is switched off in
+Preferences. A monitor still counts even if the GPU has no free display
+controller for it. Virtual and writeback connectors do not count. When
+the last outside display is unplugged, Olo releases the inhibitor, and logind
+handles the lid again. When logind returns or the computer wakes while an
+outside display is connected, Olo takes the inhibitor again. With Stay
+Awake set to keep running with the lid shut, the computer stays awake and
+the built-in panels stay dark. One switch covers every built-in panel
+because Olo cannot tell which panel is under the lid.
 
 With an outside display connected, closing the lid moves the windows from
 all built-in panels to the main outside display, or the first available
@@ -13614,6 +13847,53 @@ computer): charging stops at its end (80 % on a ThinkPad) and starts
 again below its start (75 %). Power is two columns (the power mode and
 the battery; when idle and caffeinated), to fit 1280 × 800.
 
+**Two batteries are one** (a ThinkPad T460s's, 2026-12-13: the owner
+asked for both batteries to be limited and shown as one). `battery()`
+used to read only the first battery that `/sys/class/power_supply`
+lists. The T460s's kernel lists BAT1 before BAT0 (`ls -U`). On battery
+its firmware drains BAT0 while BAT1 waits, saying "Full" or "Not
+charging". So Deskbar showed BAT1's 100 % with the bolt while BAT0
+drained (2026-12-14: 48 % and 100 %, 68 % together). Now the batteries'
+energy is added up, as UPower's display device does. A driver that
+reports charge (µAh) has it turned into energy at the battery's design
+voltage, so batteries whose drivers count differently are weighed
+fairly. Where a battery's energy isn't known (charge with no voltage),
+the lowest battery's percentage is taken. A mean of an empty 90 Wh
+battery and a full 10 Wh one would read 50 % where the two hold 10 %.
+Charge added up would read an empty 4 Ah battery at 15 V and a full
+1 Ah one at 10 V as 20 % where they hold 14 %. Either way Battery Saver
+would come late. A battery with no `capacity` file has its
+percentage worked out from what it holds. The state is charging or
+discharging when either battery is. A battery that says it is full or held while every
+adapter (`Mains`) is out counts as discharging, so Deskbar's bolt and
+Power's "plugged in" show only with an adapter in. The health is the
+batteries' capacity against new. Times are left out, since each
+driver's estimate covers its own battery alone.
+The charge limit covers every battery UPower can limit and is on only
+when it is on for all of them. It used to limit only the first battery
+UPower listed, so the other one went on charging to 100 %. On for some
+and off for others is `ChargeLimit::mixed`, which Preferences shows as
+a dash in the box. Preferences gives a percentage only when every
+battery reports the same value. Otherwise the box says "Limit charging".
+`set_charge_limit` reads every battery's setting before writing. If none
+of them supports a limit any more, it returns `LimitError::Unavailable`.
+If a battery refuses a change, Olo restores the batteries it already
+changed. It checks the result by UPower device path, since UPower can
+list the batteries in a different order each time. `Unchanged` means
+nothing was written or every battery is back as it was. `Partial` means
+Olo couldn't confirm the change or the rollback. Preferences keeps the
+error visible even if the battery readings disappear. The box waits for
+the last change to finish before it accepts another click. UPower keeps one
+switch for all its batteries
+(`/var/lib/upower/charging-threshold-status`) and puts the limit back on
+every battery when it starts. `battery::tests::two_batteries_read_as_one`,
+`a_held_battery_with_the_adapter_out_is_on_battery` and
+`batteries_are_weighed_by_what_they_hold` read stand-ins of sysfs.
+`limit_tests::the_limit_covers_every_battery`,
+`a_battery_that_refuses_leaves_both_as_they_were` and
+`a_change_that_cant_be_undone_isnt_called_unchanged` change the limit
+against a stand-in UPower on a bus of its own.
+
 app_server owns idleness: any input (or a synthetic event) is activity; a
 5 s tick turns the displays off (`settings.power.display_off_minutes`) and
 then asks logind to suspend (`sleep_minutes`). Caffeinated mode
@@ -13639,7 +13919,77 @@ KEY_NOTIFICATION_CENTER opens the notifications' history, as Deskbar's
 bell does; the phone keys, F10 and F11, and the star, F12, go to the
 app in front and can be shortcuts); the brightness keys act on the
 display under the pointer when its brightness can be set, else the
-built-in one.
+built-in one. Older ThinkPads' F9 to F12 (a T460s's, 2026-12-13: they
+did nothing) are the gear, the magnifier, a window grid and a folder.
+They send KEY_CONFIG (read with `evtest` on the T460s), which opens
+Preferences, KEY_SEARCH, which opens the palette as Spotlight's key
+does, KEY_SCALE, which shows the overview as Mission Control's key does,
+and KEY_FILE, which opens Tracker's home folder. A key that opens a
+program or the overview opens nothing where command shortcuts can't
+start (`keyboard_free_for`, which `commands_live` asks too). That is
+over the lock screen, in the login screen's session (`OLO_GREETER`), in
+Olo Rescue, and while an exclusive layer, an open menu or a window that
+inhibits shortcuts has the keyboard. The Palette and the emoji picker
+are exclusive layers, and over each only its own key works, so the key
+still puts it away. A login layer that shows (the greeter's,
+`power::LOGIN_LAYER`) stops them too, whether or not the session says it
+is the login screen's. A program key also lets go of a command shortcut
+of two keys that waits for its second (`chord_let_go`), as the key was
+no part of it. The brightness and volume keys work everywhere.
+`physical_key` reads the media keys before its own lock and Rescue
+guards, so `media_key` makes these checks itself (`program_key_live`).
+`input_handler::program_key_tests` presses the keys through the same
+dispatch as a keyboard's, in each of those states; under `cfg(test)`,
+`spawn_program` keeps what it was asked to start
+(`desktop::started_by_tests`) and starts nothing.
+
+**An ASUS laptop's keys** (`asus_keys.rs`; a ProArt PX13, 2026-12-11).
+Its own keyboard ("N-KEY Device", USB 0b05) sends two keys of its row as
+nothing Olo knew. The display key (F7) is Windows' shortcut: Super, then
+P a millisecond later, with Super held until Fn is let go. A quick
+Super+P is the same two keys, and nothing else tells them apart (the
+vendor node and the ASUS interface send nothing for F7; its scancodes
+are Left Meta's and P's). So the key is the person's to turn on
+(Preferences ▸ Keyboard ▸ Keyboards ▸ "ASUS Display Key",
+`KeyboardSettings::asus_display_key`, off to begin with). Turned on,
+from that keyboard, a P 0.5 to 1.5 ms after its Super (not at the same
+instant, not before it) opens Preferences ▸ Display. Recorded on the PX13 (2026-12-15), Super to P took 0.8 to 1.0 ms
+in 20 presses of Fn+F7, and 2, 4, 9, 11, 18 ms and up in 22 chords pressed
+as fast as a person could; the margin is under a millisecond, which is
+why it starts off. app_server lets Super go at once (no palette) and
+takes the late release of Super and the release of P. A Super+P a person
+types stays Super+P unless it comes as quickly as the firmware's (the
+quickest of 22 chords was 2 ms), and every one does while the setting is
+off. An older client omits the setting, so app_server keeps its value
+(`keep_omitted_rex_settings`). Defaults sends `Some(false)`. Revert sends
+the value from when the panel opened, with a missing value counted as
+off. Preferences shows the control when `Reply::Keyboards` reports an
+ASUS laptop keyboard. The same name on another vendor's device does
+not qualify.
+
+`asus_keys::Keyboards` pairs Super and P only on the same keyboard. It
+records each physical Alt and Super by device and key code, along with
+the key sent to the seat after that keyboard's swap. A release, F7 or
+unplugging a keyboard releases that logical key only when its last owner
+lets go. The firmware's late Super release has no claim left. This also
+works if the external keyboard was holding a key before the laptop
+keyboard appeared. Fn+F7, the ASUS key and the other keys that open a program
+(emoji, notifications, search, overview, Display) open nothing over the
+lock screen. The keyboard's name, which that swap needs, is
+read only for Alt and Super, never for each key typed. ASUS's own key
+(KEY_PROG1, F12) opens Preferences ▸ Power. Any keyboard's emoji key
+(KEY_EMOJI_PICKER, 585) opens the emoji picker.
+
+**The keyboard's light, as its hardware changes it.** Some keyboards
+change their light themselves: an ASUS laptop's light key sends nothing,
+and the kernel cycles `asus::kbd_backlight`. Olo had read the level once
+at start, so the indicator never showed, Preferences was wrong, and
+waking the displays put the start's level back. app_server now follows
+`brightness_hw_changed` (`Backlight::watch_hw_changed`: a thread asleep
+in `poll` until sysfs says it changed), keeps the new level and shows
+it. The light keys step a light of few levels (that one has four, 0 to
+3) a level at a time (`backlight::step`); in sixteenths on the
+perceptual curve, eleven presses went by on its first level.
 
 **A display's brightness in HDR is SDR's white** (Ben, 2026-11-17:
 "the brightness settings on my builtin monitor are broken i can't turn
@@ -13799,10 +14149,25 @@ input disconnects it (after 1.5 s grace for a deliberate start). With
 `screen_saver.lock` it locks underneath after the longer of
 `run_minutes` and `lock_minutes` has elapsed since the last input. It keeps
 drawing over the lock screen (`Lock::over`) until the first input. The
-displays turning off ends it. app_server hides the pointer while it runs
-(`saver::shown_cursor`, in every backend and in screenshots): the
-saver's own `CursorIcon::None` only counts once the pointer is on its
-surface, which takes a move, and a move ends it.
+displays turning off ends it. While it covers the lock screen, the
+displays turn off at Power's display-off time, not the lock screen's
+minute. Until 2026-12-14 the lock screen's minute applied: idle counts
+from the last input, so that minute had already passed when the saver
+locked, and the displays went off on the next tick, five seconds after
+the saver started. A saver showing a picture of the desktop (Flip,
+Lens) would show the unlocked desktop over the lock screen, so as the
+screen locks (`cover_screen`, before the lock screen's first frame)
+`saver_locking` disconnects it. If it was still running, app_server
+starts the module currently selected in Preferences without a desktop
+picture. If that fails, the lock screen stays up. Stopping the saver
+cancels a queued capture or withdraws a picture already in progress
+or saved. Each launch in this server gets a new picture name
+(`olo-saver-desktop-DISPLAY-N.png`). An automatic start skips the
+picture if the lock delay is no longer than the start delay.
+app_server hides the pointer while it runs (`saver::shown_cursor`, in
+every backend and in screenshots): the saver's own `CursorIcon::None`
+only counts once the pointer is on its surface, which takes a move, and
+a move ends it.
 
 **A program hiding the pointer** (`crates/app_server/src/pointer_hide.rs`;
 Ben, 2026-11-18: "the cursor shouldn't disappear when over a video at
@@ -15142,19 +15507,29 @@ every state.
 
 ## Approving without asking (app_server approve.rs, Deskbar approve.rs)
 
-Deskbar's key turns on automatic approval for 5 minutes to a day.
-Terminal can then answer sudo, Passwords can unlock and allow `op`
-access, and the session agent can approve the 1Password unlock action
-(see "The polkit agent"). Click the key for 15 minutes
-(`approve::USUAL`), or choose a duration with a right-click or from
-Olo ▸ Approve Without Asking. Enter the account password in the window
-that opens. The key turns gold and its tip says when approval ends.
-Click it again or choose Ask Again to stop.
+Click the key in Deskbar or choose Olo ▸ Approve Without Asking.
+Choose a duration from 5 minutes to a day and enter the account
+password. The key turns gold and its tip says when approval ends.
+Choose Ask Again to stop early.
+
+Terminal can then answer sudo. Olo Passwords can unlock, sign SSH
+requests and allow `op` access. The session agent can approve the
+1Password unlock action (see "The polkit agent").
 
 For `Request::SetAutoApprove { minutes, password }`, app_server checks
 the password through PAM on a worker. While approval is on, only the
 session's Deskbar can change the duration without another password
-check. Send `minutes: None` to turn it off.
+check. Send `minutes: None` to turn it off. Closing the window cancels
+a pending request.
+
+If Olo Passwords is the selected manager and is open or serving SSH,
+the key stays plain until Passwords confirms the vault is open. After
+PAM answers, app_server rechecks the connection and lock cycle. It
+sends the vault key over the private socket and waits for `Applied`
+with the same interval and cycle. If Passwords cannot confirm, Deskbar
+says what to do. A dormant agent learns the interval when it wakes.
+Other managers never receive the key.
+
 app_server drops the password (`Zeroizing`) when approval expires,
 the user turns it off, the screen locks or polkit rejects the stored
 password. Sleep ends approval even if the screen stays unlocked. It
@@ -15168,6 +15543,8 @@ the connection closes.
 Terminal asks for `Request::AutoApproveSecret` before showing the sudo
 window. The server answers only Olo's olo-terminal (`Conn::peer_is_ours`).
 Passwords checks each request over its private connection to the server.
+If a settings update overtakes the answer, Passwords discards it.
+It asks once more only if the policy and approval interval still match.
 Terminal and Passwords give a quiet notification for each approval.
 Passwords says “Auto approved” with the caller and action only after
 a positive decision for that request. It opens no Allow alert and starts
@@ -15673,7 +16050,12 @@ their effective values on each supply. The first edit materializes the
 two columns. Lock and presence are under the disclosure and temporary
 Caffeinated mode is available in Deskbar. Screen Saver's display timer
 edits the current supply. The location `olo-preferences gpus` still
-opens Power with the hardware disclosure expanded.
+opens Power with the hardware disclosure expanded. With
+`OLO_POWER_DEMO`, `OLO_POWER_DEMO_LIMIT=mixed|refused|partial|unread`
+shows the charge limit on for some batteries only, refused by one, left
+mixed after a refusal, or not read back after one, for pictures. Use
+`gone` to lose the sysfs readings too, or `different` for two batteries
+with different charge thresholds.
 
 **Hardware ownership.** Olo Doctor installs or updates the privileged
 follower and, on supported ThinkPads, its fan service. The three named
@@ -15915,14 +16297,110 @@ the panel waits on it, nothing is polled). Headless, a test names the
 devices in a JSON file (`OLO_HEADLESS_INPUT_DEVICES`, as
 `Reply::InputDevices` lists them).
 
-**A swipe goes Back and Forward.** app_server hands a pad's swipes of
-three fingers or more to the window under the pointer
+**Swipes switch workspaces and open the Overview** (issue #60,
+`swipe.rs`). app_server decides what a swipe is for once its fingers
+have moved 8 points (`DECIDE`) one way at least twice as far as the
+other (`LEADS`), or 48 if they set off diagonally (`DECIDE_ANYWAY`: a
+tester's swipe up began 12 points left and 11 up), holding its begin
+back from the window until then. Sideways with the fingers Preferences gives workspaces
+(Touchpad & Mouse ▸ Gestures ▸ Three fingers: `workspace_swipe`, 4
+unless 3; it and `natural_swipe` are `Option`s, and app_server keeps
+its own choice when a client built before them leaves them out,
+`keep_omitted_rex_settings`), the display under the pointer slides with them, 400 points
+of the pointer's travel to its whole width however wide it is
+(`WORKSPACE_TRAVEL`; one point to one, the first try, was 1280 points
+to switch on a 4K display at 1.5), and the workspace beside comes in:
+its parked windows where they were left, its colour under the
+wallpaper (`swipe::beside_fill`). Deskbar, the desktop and windows on
+every workspace stay put. When the fingers lift the switch is made if
+the workspace beside would be more than half in, and the rest is a
+settle of up to 260 ms, so `Request::Workspaces` already says the new
+one; past the first or last workspace the slide gives a little
+(`PULL`) and comes back. Three fingers up bring the Overview out as
+they go (`hold_overview`: 400 points is all the way, `OVERVIEW_TRAVEL`)
+and down put it away. With neither overview open, three fingers down
+show the focused app’s windows in App Overview (`Swipe::Overview`’s
+`app`). Swipe up to close it. Repeating the opening gesture does nothing.
+Either overview stays open if the swipe, including any glide after
+lift, takes it at least halfway out. A new swipe can pick up the same
+overview mid-animation. The other overview starts from the desktop.
+Cancelling the new swipe lets the previous opening or closing finish.
+Fingers still moving as they lift carry on, as on a Mac.
+Their speed is measured as momentum scrolling measures a scroll's
+(`momentum::flick`, on the events' own times) and the swipe lands
+where a glide from it would come to rest (`momentum::coast`), so a
+short flick does what a long swipe does; a flick back stops where the
+swipe began. One of app_server's own swipes that the touchpad calls off
+is a lift (`on_gesture_swipe_end`), as GNOME Shell's swipe tracker
+takes one (`TouchpadGesturePhase.CANCEL` ends a swipe there as `END`
+does). libinput calls a swipe off when its count of fingers changes for
+more than 100 ms (`DEFAULT_GESTURE_SWITCH_TIMEOUT` in its
+`evdev-mt-touchpad-gestures.c`): fingers lifting one by one, which
+people do all the time, or a finger put down or lifted for a swipe of
+another count. Taking those back, as the first try did, undid swipes
+that had plainly gone far enough. A window's swipe that libinput calls
+off reaches the window called off, so three fingers that a fourth joins
+make no Back or Forward before the four switch workspaces. While
+they lift libinput sends no moves, so a lift less than those 100 ms
+after the last move is judged as if it came right after it (`HELD`;
+flicks lifted 56 and 64 ms after it sprang back on a MacBook Pro). With
+natural swiping off (Swiping ▸ "Natural swiping",
+`TouchpadSettings::natural_swipe`, for someone used to it on a Mac)
+the workspaces go the other way, fingers to the right bringing in the
+next one (`swipe_way`), and the kit turns Back and Forward round to
+match; a window's swipe reaches it as the fingers went, and three
+fingers up open the Overview either way.
+What takes the pointer or the screen while app_server holds a swipe,
+or is still deciding one, calls it off (`swipe_interrupted`): the lock
+screen (in `cover_screen`, which Olo's lock screen and a lock client
+both go through), a press, a finger on the touch screen, a grab of the
+pointer or of the touch screen (a window moved, a drag), a window of
+the Overview held down on (`overview_held`: the Overview takes the
+button, so there is no grab), Twitcher, the session paused. The
+workspace springs back, the Overview goes back as it was, and the
+fingers do nothing more until they lift, so nothing switches behind the
+lock. Olo Rescue, entered, calls off any swipe, a window's too. A swipe
+that begins over one of those is the window's from the start, but not
+behind the lock screen, where it is no one's (the pointer's focus is
+still the window it was over as the screen locked), even once
+unlocked before the fingers lift. Three fingers up open no Overview in
+Olo Rescue, as its shortcut doesn't (`hold_overview` refuses there). A
+slide is kept by its display (smithay's `Output`, so another monitor
+on the connector, or the same one plugged in again, is another), the
+display's place and size, and the workspace it began on: any of them
+changed (the display unplugged, mirrored, hidden by the lid, moved or
+resized, set another way in the settings, or its monitor telling who
+it is late) ends it at once (`swipe_displays_changed`, once the lid's
+layout is synced), and a lift then switches nothing, though the display
+was set back before it.
+The slide is drawn by `render::space_elements` from a thread-local
+(`swipe::drawn`), so the many paths that draw a display need no new
+argument; the full-screen shortcut is skipped while a display slides.
+Its windows aren't where they are drawn then, so while it slides or
+settles they take no pointer or touch (`surface_under` gives what is
+over them, Deskbar, as with the Overview out), and a share of one of
+its workspaces draws that workspace at rest (`swipe::AtRest`), never
+the one beside it coming in.
+A swipe app_server keeps never reaches a window, and one it doesn't
+use reaches it whole, begin included. With three- or four-finger drag
+on (libinput's, "Drag with"), the pad never sends swipes of that count,
+and the Gestures tab says which swipes that turns off.
+
+**A swipe goes Back and Forward.** app_server hands a pad's swipes it
+doesn't keep to the window under the pointer
 (pointer-gestures, `on_gesture_swipe_*`); the kit's Wayland client
 takes them (`zwp_pointer_gesture_swipe_v1`, beside the pinch) and, as
 one ends that went at least 80 points across (`SWIPE_TRAVEL`), twice as
-far across as down and wasn't cancelled (`swiped_to`), presses and lets
-go of the mouse's Back button (fingers to the right) or Forward (to the
-left), as pages turn on a Mac. So every window that takes those
+far across as down (`swiped_to`), presses and lets go of the mouse's
+Back button (fingers to the right) or Forward (to the left), as pages
+turn on a Mac; the other way round with natural swiping off
+(`TouchpadSettings::natural_swipe`, which the kit hands
+`olo_interface::set_natural_swiping` as it does the tips' wait). One the compositor calls off goes nowhere: smithay
+calls a swipe off as the pointer leaves the window mid-swipe, and
+libinput's call-off reaches the window called off too. A finger put
+down or lifted for a swipe of another count turns no page, and neither
+do fingers lifted one by one, the last more than 100 ms after the
+first: libinput's events can't tell the two apart. So every window that takes those
 buttons (the kit's history: `olo_kit::history`, Tracker's folders,
 Passwords) takes the swipe with no code of its own; two fingers stay a
 scroll.
@@ -16191,6 +16669,17 @@ with that output's next frame (`screenshot::take`): the screen via
 shape, or only the client's area). A thread then draws the pointer in
 (the cursor it is showing, from `cursor.rs`), unpremultiplies, encodes and
 writes `NAME.part` and renames it, so readers never see half a file.
+The saver can withdraw a desktop picture even after capture. The worker
+encodes it in memory, creates a private `NAME.part` exclusively and
+writes through the open file. It holds the picture's mutex during
+creation and again when it checks for withdrawal before renaming.
+It releases the mutex for the write so the screen can lock even if
+the write stalls. `screenshot::withdraw` marks the picture withdrawn
+and unlinks the worker's staging file or the finished picture. A late
+writer cannot recreate either name. A write or rename error also
+triggers cleanup. If an unlink fails for any reason except a missing
+file, app_server logs the error kind. A file can remain in that case.
+Other shots go straight into `NAME.part`.
 Window shots are refused while the screen is locked. The picture's
 target texture is kept for the next shot of its size in its GL context
 (`render::kept_target`), and smithay's GLES renderer keeps the last
@@ -19739,7 +20228,8 @@ Olo does with each:
   down and up, the keyboard's light, brightness down and up, the
   display key, emoji, the microphone, the camera, Print Screen and
   ASUS's own key. The light key sends nothing: the kernel cycles
-  `asus::kbd_backlight` (0 to 3) itself. Folding the screen back sends
+  `asus::kbd_backlight` (0 to 3) itself, and Olo follows it. The display
+  key, emoji and ASUS's own key are Olo's ("An ASUS laptop's keys"). Folding the screen back sends
   KEY_PROG2 from "Asus WMI hotkeys".
 - **Touchpad**: "ASCF1A00:00 2808:0220 Touchpad" (I2C HID). It reports
   positions and tool types, with no pressure and no contact size, so
@@ -19768,6 +20258,52 @@ Olo does with each:
   0489:e11e.
 - **Camera**: "ASUS FHD webcam" (USB 3277:0059) on a fixed port, with an
   infrared camera in the same device, which Face unlock can use.
+
+## A ThinkPad T460s (20F9003GUS, 2016)
+
+Read from one on 2026-12-13 (DMI "ThinkPad T460s", BIOS N1CET90W 1.58,
+EC N1CHT32W), NixOS 26.11, kernel 6.18.67, Olo 2026.12.13. What it has,
+and what Olo does with each:
+
+- **Processors**: Intel Core i5-6300U (Skylake), 2 cores and 4 threads,
+  `intel_pstate` with HWP and EPP, 0.4 to 3.0 GHz. There is no platform
+  profile (no `/sys/firmware/acpi/platform_profile`). The owner measured
+  that EPP `power` holds every core at 800 MHz under full load.
+- **Graphics**: Intel HD 520 (8086:1916, `i915`, DMC 1.27) alone. It
+  drives eDP-1 and has two DisplayPort and two HDMI connectors besides.
+- **Panel**: LG Display LP140WF6-SPB4 (LGD 0x0521), 14", 309 × 174 mm,
+  1920 × 1080 at 60 Hz and at 48 Hz, 6 bits a colour, no HDR, no VRR.
+  The backlight is `intel_backlight` (raw, 0 to 852).
+- **Keyboard**: PS/2 ("AT Translated Set 2 keyboard") and "ThinkPad
+  Extra Buttons" (`thinkpad_acpi`). The gear, magnifier, window grid
+  and folder keys (F9 to F12) send KEY_CONFIG, KEY_SEARCH, KEY_SCALE and
+  KEY_FILE, read with `evtest` ("Power"). The mute and microphone
+  lights follow the `audio-mute` and `audio-micmute` triggers. The
+  keyboard's light is `tpacpi::kbd_backlight` (0 to 2). Fn+Space changes
+  it in the firmware and sends no key, so Olo's light key never sees it.
+- **Touchpad and TrackPoint**: "SynPS/2 Synaptics TouchPad" (PNP
+  LEN004b, firmware 8.2, board 3145). It reports positions and pressure
+  and no contact size, and libinput's own palm detection applies. The
+  kernel says it can also run over SMBus (RMI4), which it doesn't do for
+  LEN004b unless `psmouse.synaptics_intertouch=1` is set. "TPPS/2 IBM
+  TrackPoint" (firmware 0x0e) is on the pad's pass-through port.
+- **Sound**: Realtek ALC293 on the PCH's HDA, analog stereo, no UCM
+  profile or SOF firmware needed.
+- **Batteries**: two, both `thinkpad_acpi` with start and stop
+  thresholds: BAT0 (LGC 00HW022, 23.85 of 24.75 Wh) and BAT1 (SMP
+  01AV406, 14.88 of 25.08 Wh). On battery the firmware drains BAT0
+  first (9.8 W) while BAT1 stays full. Olo shows the two as one battery
+  and limits both ("Power").
+- **Fans**: `thinkpad_acpi`'s one fan and its `thinkpad` hwmon. The fan
+  takes levels only with `fan_control=1`. `olo-fans --status` reads the
+  cores' and the package's temperatures and `pch_skylake`.
+- **Sleep**: `deep` (S3) and s2idle. The lid, the sleep button, the
+  wired network and USB can wake it.
+- **Radios**: Intel 8260 (Wi-Fi, `iwlwifi`, firmware 36), Intel
+  Bluetooth (8087:0a2b, `ibt-11-5`), Intel Ethernet (`e1000e`).
+- **Camera and reader**: an RGB camera (5986:0706) with no infrared one,
+  so no Face unlock. The fingerprint reader, Validity VFS7500
+  (138a:0090), isn't supported by libfprint, so fprintd can't use it.
 
 ## Realtime threads and the kept core (`olo_app::realtime`, `olo_xdg::realtime`, `olo_system::cores`)
 
@@ -21289,10 +21825,11 @@ and says what's missing.
 the background: Ben, 2026-11-24, "add a script/tool or something to
 publish the release more reliably … make sure you always run it in the
 background"): `NOTES.md` must begin with a concise 1 to 3 sentence summary before its
-first heading and contain no hidden format or control characters;
+first heading, contain no hidden format or control characters, and use no em dashes,
+en dashes, or spaced double hyphens in prose;
 `publish-release.sh` runs `/usr/bin/python3 -I tools/release-notes-check`
-before building anything and stops if the summary is missing, has more
-than three sentences, or contains hidden characters. From a clean HEAD that is on origin (a dry
+and `/usr/bin/python3 -I tools/readme-changelog.py check`
+before building anything and stops if either check fails. From a clean HEAD that is on origin (a dry
 run takes one that isn't yet, and says so), it builds the
 workspace in release in a **Fedora 44 container**
 (`tools/release-image/Dockerfile`: the oldest Fedora a release is for,
@@ -21376,12 +21913,28 @@ test-budget's timed phase built the workspace again (676 s against its
 300, 2026-12-08), which its `--run-only` now refuses. Its time and its
 slowest tests and binaries are in the log, passed or not (a green
 suite's own output is deleted); where it fails, its own output is copied
-out to `$WORK/suite`. The
-upload is this computer's. It runs holding every place of the host's
+out to `$WORK/suite`. The upload is this computer's. It runs holding every place of the host's
 build slot, which the script doesn't take itself: its caller does, `oa
 slot exec build --places 4 -- tools/publish-release.sh …` (all four at
 once, in turn). Its suite's time is the suite's alone that way, and
 beside four builders at once a test of it failed outright.
+
+**README visual changelog** (`tools/readme-changelog.py add` and `check`):
+The top of `README.md` holds a Visual Changelog between `<!-- visual-changelog:start -->`
+and `<!-- visual-changelog:end -->`, capped at the last 5 releases, newest first.
+The newest 2 releases stay expanded; releases 3 through 5 collapse into `<details>` blocks.
+Every image referenced in `README.md` must be a regular Git blob (never Git LFS),
+stored as a WebP under `docs/readme/` (permanent feature screenshots),
+`docs/readme/changelog/<tag>/` (per-release shots), or `website/assets/img/`.
+When a 6th release is added, `tools/readme-changelog.py add --prune-images` drops
+the oldest entry and removes its unused `docs/readme/changelog/<tag>/` folder.
+Run `tools/readme-changelog.py add --tag TAG --from-notes NOTES.md --item IMG::LABEL::DETAIL ... --prune-images`
+before a release to curate exact shots, or let `tools/publish-release.sh` step `9b`
+update `README.md` automatically after publishing (pass `OLO_NO_README_UPDATE=1` to skip it;
+`--dry-run` exercises the update into `$WORK/readme-dryrun/` without modifying the working tree).
+`tools/hooks/prepush-checks` runs `tools/readme-changelog.py check --rev SHA` whenever
+`README.md`, `docs/readme/`, or `tools/readme-changelog.py` changes, checking release count,
+non-LFS images, orphaned changelog folders, and Olo writing rules.
 
 **What a release's machine keeps** (Ben, 2026-12-09: "how can we make
 the release go faster?"). Every release made all of it again. On
@@ -26350,6 +26903,17 @@ put it away.
   any. The field is a little taller than its line on the device grid
   (it sets its text by the capitals' middle, so a field just a line
   tall cut the letters' tops at 1.25×).
+* **Application names** (`sources::applications`): Olo's apps are
+  listed in the language chosen, and found by their English names too.
+  Their windows' rows name the app the same way. Other apps are named as
+  Deskbar's Other Applications names them (`app_names::others_named`),
+  so GNOME's Terminal is "Terminal (GNOME)" beside Olo's. Window
+  subtitles use the same labels. The Palette matches open windows
+  and remembers choices by app or desktop ID. That keeps the two
+  calendars apart even when both are called "Agenda" in Dutch. `Found::Fixed`
+  carries the language the names were made in. If Olo's language has
+  changed since then, the palette lists the applications again as it
+  opens.
 * **Calendar's events** (`sources::Events`, `event_items`; a result
   of kind Event): two letters typed and more, the events with every
   word in their title, place or notes (`olo_calendar::find`: from what
@@ -28250,7 +28814,61 @@ installed and ready to use").
   A part left out is told to `fetch` as one it has, so it is never asked
   for. 601 MB to download, 1.9 GB on disk, 78 programs. `olo screen
   install` again brings it up to the newest; `remove` takes it off, never
-  from under a screen that runs.
+  from under a screen that runs. The release comes from `--repo
+  OWNER/NAME` where given. Whatever asks for a release by tag passes the
+  repository that publishes it, from the same build as the tag, since a
+  fork's tags exist only in the fork: Armada's Set Up and Update pass the
+  daemon's (`DaemonStatus::release_repo`; `screens_tab.rs`), host setup's
+  Update Agent Screens the app's own (`host_setup.rs`), and the daemon's
+  catch-up its own (`host_sync.rs`). Release builds are stamped with it
+  as `OLO_RELEASE_REPO`, beside `OLO_RELEASE_TAG`
+  (`tools/publish-release.sh`: the repository `gh` publishes to).
+  Without `--repo`, `olo screen install` uses
+  `olo_release::installed_release_in` to look up the publisher in
+  `~/.local/share/olo/release.json` first, then in the Agent Screens
+  prefix. If neither record names a repository, it uses `benmyles/olo`.
+  A missing record lets the search continue. An unreadable or invalid
+  record stops it and the helper asks for `--repo OWNER/NAME`.
+  The helper skips a download only when the version file and the
+  recorded version both match the requested release and the record
+  also matches its tag and repository. Repository names ignore case.
+  Reinstalling repairs a record left behind by an interrupted update
+  or a switch between publishers that use the same tag.
+  The checks that decide whether a host's Agent Screens are behind (the
+  daemon's, `host_sync.rs`; host setup's, `AgentScreensDesktop::needs_update`)
+  compare the repository too, where the target's build names one
+  (`olo_armada_proto::release::release_matches_from`): the official
+  release of the daemon's tag is behind a fork's daemon, and so is
+  another build of the tag (its version). A record that names no
+  repository counts as official in these checks, since Olo recorded none
+  before it installed from forks: an official host isn't downloaded
+  again for its record alone. Host setup's probe reads `repo` from the
+  prefix's `release.json` beside `tag`. A helper from before `--repo`
+  ignores it: it installs the official release, or skips an install of
+  the same tag and version from another repository as done. So a daemon
+  whose release names its repository runs only a helper whose `screen
+  --protocol` lists `install-repo`, in either direction; with none, it
+  reports `NeedsHelper`, and Armada's Set Up Again brings the helper.
+  A helper that ends well is believed only once one look at what it
+  left finds `bin/olo-screen`, keeping each agent's screens apart, of
+  the release's tag and version, with the release's repository in its
+  record where the release names one. That look is the status the
+  daemon publishes. Anything else (no program, no record, another
+  release, even a newer one) is `Failed`, with one notice and no
+  "updated" one or `ScreensUpdated`. Two rules hold only when the
+  daemon decides whether to update: a record that names no repository
+  counts as official, and a newer release is left alone. Host setup's
+  Update Agent Screens runs the helper the app carries, so it plans
+  Update Olo host helper with it wherever that helper is missing, even
+  beside a newer helper: each is a file of its own name. Every
+  install used to ask `benmyles/olo`, so Set Up Agent Screens on a fork's
+  release said "GitHub has no such release" (`olo_rex_link_installs_a_forks_release_by_its_tag`,
+  `olo_rex_link_installs_again_from_another_repository_and_follows_it`,
+  Armada's `set_up_asks_for_the_daemons_release_from_the_daemons_repository`
+  and host setup's `update_agent_screens_planned_only_when_installed_and_stale`,
+  armadad's `release_daemon_syncs_skills_picks_helper_by_protocol_and_updates_screens_to_exact_tag`,
+  `a_forks_daemon_replaces_the_official_screens_of_its_tag_using_a_helper_that_takes_repo`
+  and `an_official_daemon_replaces_a_forks_screens_of_its_tag_and_version_and_checks_it_did`).
 - **Its data is found beside it**: `olo_xdg::data_dirs` looks in
   `PREFIX/share/olo` for a program run from `PREFIX/bin` (before, only
   the tree, `~/.local/share/olo` and `/usr/share/olo`: an Olo in any
@@ -29657,6 +30275,29 @@ check's address, and its state says how many checks were asked for;
 `crates/system/tests/nm_portal.rs` runs it end to end
 (`OLO_TEST_BUS=unix:path=…`).
 
+**Other Applications** (`other_applications`) lists every other
+installed app that isn't `NoDisplay`, by freedesktop category, under
+its desktop entry's name. When an installed Olo app in Applications has
+the same name, the other app's name is followed by where it comes from
+(`olo_kit::app_names::others_named`, issue #74): "Terminal (GNOME)" for
+Fedora's Ptyxis, "Slack (web app)" for a Slack web app that Chrome
+installed. Names are compared as the menu shows them, ignoring letter
+case: Olo's in the language chosen, the entry's in its `Name[LANG]`.
+A web app is one that a browser installed (`--app-id=`,
+`--application-mode`). "GNOME" and "KDE" come from the entry's id
+(`org.gnome.*`, `org.kde.*`), and "Flatpak" and "Snap" from its command.
+Any other app is named by the program it starts ("Terminal
+(xfce4-terminal)"), or by its entry's id. A word that only repeats the
+app's name is skipped, so Slack's own app, which runs `slack`, is
+"Slack (/usr/bin/slack)" rather than "Slack (slack)". When two entries
+would read the same, the next of these tells them apart ("Terminal
+(gnome-terminal)", "Terminal (ptyxis)"). The kit reserves unchanged
+names first. If a label is taken, it tries the next source, then the
+desktop file name. It breaks ties in desktop ID order.
+Olo's apps keep their names, and each entry still starts its own
+program (`desktop:ID`). An app with a unique name keeps
+its own name.
+
 **AppImages** (`olo_appimage`, crates/appimage, shared with Tracker):
 with a `~/AppImages` folder, the Olo menu has an AppImages item under
 Applications, each AppImage in it by the name its own desktop entry
@@ -30290,9 +30931,11 @@ keyboard focus away and starts `olo-lock` on a socket pair of its own
 (WAYLAND_SOCKET): ext-session-lock is offered to that one client only. The
 locker is restarted if it dies (at most every 2 s); the screen stays
 black meanwhile, so the lock never fails open. While locked, input reaches
-lock surfaces only, keybindings are off, and the displays sleep after a
-minute. A marker, `$XDG_RUNTIME_DIR/olo-locked-$WAYLAND_DISPLAY`
-holding olo-session's pid, makes an app_server that reloaded or crashed
+lock surfaces only, keybindings are off, and the displays sleep a
+minute after the last input (at Power's time while the screen saver
+draws over the lock screen). A marker,
+`$XDG_RUNTIME_DIR/olo-locked-$WAYLAND_DISPLAY` holding olo-session's
+pid, makes an app_server that reloaded or crashed
 come back locked (only in the same session: display names get reused). Before sleep,
 app_server holds a logind delay inhibitor until every output shows the lock
 surface or three seconds pass.
@@ -30329,7 +30972,18 @@ surface makes no commit before its first configure and checks the password with 
 libpam, on a thread) while listening for Touch ID with
 `olo_system::fingerprint` and looking for the person's face
 (`olo_system::face`). A security key doesn't unlock it (see "Security
-keys": a key left plugged in mustn't open a computer someone found). Debug builds take `OLO_PAM_CONFDIR` +
+keys": a key left plugged in mustn't open a computer someone found).
+
+When PAM refuses a check, `olo_system::auth` keeps only messages from
+the stage that refused it. An explicit error takes precedence. Otherwise
+the lock screen shows notices such as a retry time below its own
+refusal. It keeps the beginning and end of long messages so the field
+stays put and the retry time stays visible. The first password prompt
+ends notice collection, even if the account check follows. A successful
+check discards all messages. For Approve Without Asking, Deskbar
+translates the refusal line from app_server and leaves PAM's text alone.
+
+Debug builds take `OLO_PAM_CONFDIR` +
 `OLO_PAM_SERVICE` (passed through by tsession), so tests use a private
 pam_exec service and never a real password; then (or with
 `OLO_NO_FINGERPRINT=1`) it leaves the fingerprint reader alone, which is
@@ -31921,10 +32575,173 @@ out to), each part tested by itself (`jato test -p olo-mail`):
   never the person themself; `references_after`; `quoted`;
   `forwarded`).
 - **`smtp`**: submission (RFC 6409): TLS from the first byte on 465,
-  else STARTTLS on 587; `AUTH XOAUTH2` with a Google account's token,
-  `AUTH PLAIN` with an app password; dots stuffed. `Provider::
+  else STARTTLS on 587, which is required: a server that doesn't offer
+  STARTTLS after EHLO is refused, and so is one that sends anything
+  after its `220` before the TLS handshake (a STARTTLS injection). The
+  sign-in mechanism is the one EHLO offers (`AUTH XOAUTH2` or
+  `OAUTHBEARER` with a Google account's token; `PLAIN`, else `LOGIN`,
+  with a password); a message over the server's `SIZE` is refused
+  before it is sent, `SIZE=` and `SMTPUTF8` are given where offered;
+  dots stuffed. `check_at` signs in and out, for Preferences. `Provider::
   keeps_sent`: Gmail puts what's sent in Sent Mail itself, Fastmail's
-  is appended there by the app.
+  is appended there by the app; for an IMAP account `SentCopy` says
+  (`Detect`, the default: Sent is searched for the Message-ID, and
+  where it isn't there yet Mail waits on Sent for the server to say a
+  message came, by IDLE or NOOP, and searches again, for 5 s at most;
+  the copy is appended only where none came).
+- **`servers`**: IMAP accounts (`ImapAccount`: a name, the address and
+  its `Servers`: IMAP's `Endpoint`, SMTP's `SmtpEndpoint` with its
+  `Security`, the user names, `SentCopy`), kept in `mail-imap.json`
+  beside `mail-accounts.json` and listed by `accounts()` with the
+  others (`Provider::Imap`). Each saved version of an account has its
+  password in the keyring under a name of its own
+  (`ImapAccount::secret`, the id and 64 random bits): `auth_of` gives
+  `Auth::Saved(name, password)`, and `servers_for` refuses it the
+  servers of any later version, so a reader that read the list before
+  an edit never sends the old password to the new server.
+  `save_imap_account` saves under a lock (a process mutex and
+  `File::lock` on `mail-imap.json.lock`). Each save has a random
+  `ImapAccount::revision`, and an edit or a removal names the save it
+  began from (`Edited`): one saved again since, or removed and made
+  again, is refused (`Saving::Stale`). It refuses an address another
+  account has (`Saving::Taken`), and keeps the saved password with no
+  password typed only where the hosts, ports, security, trusted
+  certificates and user names are the saved ones
+  (`Servers::same_sign_in`, else `Saving::Again`). It keeps a typed
+  password under a new name (the save's revision drawn first, so a
+  failed draw leaves nothing in the keyring), writes the list and syncs
+  its folder, and lets go of the last version's password only then
+  (the list not written, the new one is taken out again, and either
+  failure is said). `save_imap_accounts` tells a failure before the
+  rename (`Unwritten::Not`, the list as it was) from one syncing the
+  folder after it (`Unwritten::Unsure`, the new list in place): then
+  every password either list names is kept and `Saving::Unsure` says
+  so. Preferences' Remove confirmation keeps the revision shown when it
+  was asked. `remove_imap_account` writes the list without the account
+  first, then takes its password out; `Saving::Leftover` says the
+  account is gone but its password is still in the keyring. Each endpoint has its `Security`: IMAP is TLS on 993,
+  never STARTTLS (it has been attacked too often to be worth keeping);
+  SMTP is TLS or STARTTLS. `Security::Plain` ("None, this computer
+  only") is the person's explicit choice for a server on this computer
+  (Proton Bridge), IMAP and SMTP alike, and is refused for any other
+  host before a byte is sent (`plain_to`, `Trouble::PlainElsewhere`):
+  a host name never makes a connection plain by itself. The list is
+  read with its errors (`read_imap_accounts`: a file that can't be
+  parsed is an error, never an empty list to save over) and written
+  whole to a temporary file, synced and renamed into place. `reach` names the saved version of an IMAP
+  account: its revision, with the host, port, security and user name of
+  its IMAP server, so a save of any kind, and an account removed and
+  made again, is another reach; None where the record can't be read,
+  which every check refuses (`Store::lock_at` refuses None for an IMAP
+  account, and a stand-in session takes the account's own reach). Mail's store keeps it
+  beside the account's files (`Store::keep_reach`) and forgets what it
+  kept when it changes, and the app and the service start the account's
+  worker and watches again then. A session carries the reach it opened
+  (`Session::reach`): `Store::keep_reach` checks it against the
+  account's reach now inside the account's lock, before it touches
+  what's kept, forgets a cache with another mark or none (a mark it
+  can't read is an error, nothing changed), and writes the mark in one
+  step; every write of a sync, an action,
+  a search, an append or a body goes through `Store::lock_at`, which
+  holds the account and refuses once the store's mark has moved on.
+  `Store::load` shows an IMAP account's mail only where its reach is
+  read, the lock held and the mark the same. Each watch's messages carry the reach they began
+  with, and the app and the service drop those of a reach no longer
+  current. A worker and a watch are started with the reach their
+  starter read (`Worker::start`, `Live::start`): a session that opens
+  anywhere else is let go of, and a worker refuses a job before it
+  starts, and answers it with an error after, once the account has
+  moved. What Mail loads carries the reach it was read from
+  (`Kept::reach`, `Mailboxes::reach`), and what is asked of it later
+  is bound to that: a forward's source (`OnServer::reach`), every
+  assistant proposal (`Proposal::origin`) and its reply
+  (`Replying::reach`), a permanent delete confirmed
+  (`Doomed::reach`), a snooze (`Snooze::reach`: it hides only that
+  version's conversation, and is let go of on waking in another) and a server search's finds (`Found`). The window
+  builds its worker map from those same records. It checks the account
+  and reach before following a repaired Message-ID, replaying a pending
+  flag or move, accepting a worker reply or approving a proposal. If the
+  account changes, Mail drops its selection, cached bodies and queued
+  replies before showing the next inbox. A body kept is read
+  only under the account's lock and while the mark is that version's
+  (`sync::kept_body`). A draft's copy on a server (`OnServer::reach`,
+  `Replacing::reach`) is moved to the trash or let go of only on that
+  server, its body here forgotten only under the account's lock, and a
+  retried filing in Sent goes only through the saved version that sent
+  it (`Job::Append::through`, `Session::secret`). A message sent
+  is put in Sent only through the saved version it was sent through
+  (`Filing::secret`, `Filing::reach`), and never sent again. `try_servers` signs in to both and
+  lists the mailboxes, nothing sent, and hears a stop flag between its
+  steps (`Trouble::Stopped`); a refusal (`Refused`, which server)
+  carries a `Failed`: what kind of trouble it was (`Trouble`: not
+  found, no answer, port 143, no STARTTLS, TLS not agreed, certificate,
+  sign-in, a control character in a user name or password, plain text
+  elsewhere, stopped, other), the host, the English words, the
+  server's own reply (`said`, its control characters and runs of
+  spaces collapsed and cut at 160 characters, as is any server text
+  shown or logged) and, for a certificate, the one refused
+  (`Failed::untrusted`), so Preferences says it in the person's
+  language and frames the right field. The sign-in (`signed_in`, in the
+  crate's root) takes the greeting case-blind, and a PREAUTH greeting
+  signs in nothing; it reads CAPABILITY first (the greeting's where it
+  has one), sends ID where it's offered, then AUTHENTICATE PLAIN
+  (SASL-IR, or the two-step form) else LOGIN, and never LOGIN under
+  LOGINDISABLED (RFC 3501 6.2.3: PLAIN offered beside it is still
+  used). A password is sent exactly as typed (only Google's and
+  Fastmail's app passwords, shown in groups, lose their spaces:
+  `Auth::for_provider`), and a user name or password with a control
+  character in it is refused before anything is sent. SMTP offers only
+  the mechanisms the server advertises (`PLAIN`, else `LOGIN`; a token
+  by `XOAUTH2`, else `OAUTHBEARER`), and says which the server offers
+  where none fits. An IMAP account whose server keeps its own copy of
+  what's sent (`SentCopy::ServerKeeps`) needs no Sent folder to send,
+  and one whose copy can't be told apart is left uncopied rather than
+  filed twice. Mailbox names are modified UTF-7 on the wire
+  (`utf7`); the roles of mailboxes without special-use flags come from
+  their names in many languages (`data/mail/folder-names.json`:
+  "Gesendete Objekte", "Éléments envoyés").
+- **`discover`**: an address's servers found, as Thunderbird finds
+  them: Olo's own list (`data/mail/providers.json`, which also sends
+  Gmail and Fastmail to their tabs and says Outlook.com needs a
+  Microsoft sign-in), the domain's own `autoconfig` file over HTTPS,
+  its MX hosts against that list (a domain of one's own at
+  mailbox.org), SRV records (RFC 6186), and last the usual names
+  greeted in parallel. The autoconfig file is asked of the address's
+  domain alone (the address isn't sent), over HTTPS with at most three
+  redirects, each to HTTPS on a public address; the domain must be a
+  plain host name before it goes in a URL. Its `emailProvider` must
+  name the address's domain, and only that block's servers are read;
+  the address's parts go in user names only, and a host name holding
+  any other placeholder is refused. The HTTPS fetch connects only to
+  the addresses its own lookup checked (`PublicResolver`, wrapping
+  ureq's), and the guessing step greets only the public addresses
+  checked (`public_addrs`), so a name that answers differently a
+  second time reaches nothing private. A server any step names on a private
+  or loopback address is left out (`public`, `public_ip`), and one the
+  domain's file or DNS names at another domain is shown with a warning
+  before anything is sent to it (`elsewhere`). Thunderbird's ISPDB isn't asked: asking sends
+  the domain to Mozilla, and a copy would be a second list beside
+  `providers.json` to keep current. A provider the steps miss is set up
+  by hand, or added to `providers.json`. Each step is told (`Step`;
+  SRV under the MX lookup's line) and the stop flag heard between
+  them. A config's IMAP without SSL is left out. The network is a
+  `Net` of closures, so the tests give it a world of their own.
+  `dns` is a minimal MX and SRV resolver (UDP, TCP on truncation,
+  `/etc/resolv.conf`'s servers) that takes an answer only as RFC 5452
+  says: a response to a standard query with the same random id, the question
+  asked (name, type, class IN), records owned by that name or a CNAME
+  reached from it, a name in a record ending within that record,
+  compression pointers followed only backwards, and
+  an answer still cut short after TCP taken as none.
+- **`cert`**: a certificate the person trusted, pinned by its SHA-256
+  for one endpoint (host and port), is accepted there as an exception;
+  a certificate the system trusts is accepted too, pin or not. One
+  refused travels with that attempt's error (`Failed::untrusted`:
+  `Untrusted`, with host, port, fingerprint, subject, issuer, expiry and
+  the pin it replaces), so Preferences asks about it and pins it for
+  that endpoint only, and only while the host and port typed are still
+  the ones that showed it. A pin goes when its endpoint's host, port or
+  security changes.
 - **`store`**: what's kept on this computer (`$XDG_DATA_HOME/olo/mail/`,
   `OLO_MAIL_STORE`): each account's mailboxes as last seen
   (`folders.json`: UIDVALIDITY, next UID) and each one's newest messages
@@ -31990,7 +32807,10 @@ told of once; read, starred, archived and taken back, to the trash and
 back by its id; read whole and kept; sent, in Gmail's Sent Mail, and
 appended to Fastmail's; a draft appended and replaced; the server
 searched; snoozed; and told at once of what comes, by IDLE, in 0.26 s
-all of it).
+all of it). `tests/imap_account.rs`: an IMAP account kept and listed
+with the others, synced with German mailbox names that get their roles,
+mail sent with `SentCopy::Detect` against a server that files a copy
+itself and one that doesn't (one copy in Sent each time), and removed.
 
 ## Mail (apps/mail, `olo-mail`; its package `olo-mail-app`)
 
@@ -32155,14 +32975,16 @@ every layout, light and dark.
   Stop or Escape lets go of an answer; the conversation's words are
   kept across an upgrade in place. A conversation at its end stays
   there as its words wrap again when its scroll bar comes (`chat_bar`).
-- **New mail** is told of as a notification (who, the subject, the
-  first words; a click shows it: `olo-mail --show KEY`, which
-  Notifications may start: its `RELAUNCHES`) by whoever keeps the
-  account in step and finds it first: the session's service (`olo-mail
-  --service`, `service.rs`: each account's `Live` while the window's
-  shut; a snooze's end marks its conversation unread and tells of it;
-  it holds `service.lock`, and the window, seeing it held, leaves the
-  keeping in step to it), else the window, while it isn't in front.
+- **New mail** notifications show the sender, subject and first words.
+  The session service (`olo-mail --service`) holds `service.lock`, keeps
+  accounts in sync and wakes snoozed conversations. When the service
+  is absent, the Mail window announces new mail while in the background.
+  Before announcing new mail or a snooze, Mail checks the saved IMAP
+  account again. Show and the Deskbar widget pass one argument to
+  `olo-mail --show`. Gmail and Fastmail use the message key. IMAP uses
+  `KEY:REVISION` with the random revision from the account save. Mail
+  checks both parts against the loaded inbox, even when the message
+  arrives later. Older links with a bare key cannot open IMAP mail.
 - **Deskbar's Unread Mail** (`glance.rs`, `olo-mail --glance`;
   `olo_protocol::glance`'s "mail": "unread"): how many conversations are
   unread in the inboxes (every account's, or one's: its `account`
@@ -32281,6 +33103,19 @@ JSON (or `{name, message}` on failure). 1Password asks the user to allow
 each app and unlocks itself; users turn on Settings ▸ Developer ▸ Integrate
 with other apps. Service-account (token) access is not implemented: that
 needs 1Password's closed core.
+
+`onepassword::resolve_here(reference, integration, version)` reads a
+reference's secret for an app that has no account of its own to name
+(Weather's key with 1Password chosen). It looks in each account
+`accounts::local()` lists, in turn, for the reference's vault and item
+(by ID or name, `VaultsList` and `ItemsList`), and resolves the
+reference in the first account that has both. A missing vault or item
+is the only reason it moves on to the next account. Any other error is
+the answer: `DesktopAppUnavailable`, `ConnectionDropped` (the person
+declined), a limit reached or a reply it can't read, so the person
+isn't asked again for another account. It answers `NotFound` when no
+account has them and `NoAccount` when none is signed in.
+`OLO_1PASSWORD_SOCKET` points it at a stand-in.
 
 `onepassword::accounts::local()` lists the accounts signed in to the
 app (name, email, sign-in address, UUID) from the summaries in its
@@ -32823,8 +33658,12 @@ Only a replacement that knows the reader format inherits the one-use
 socket at exec. `OLO_UPGRADE_FD` holds its descriptor number. The new
 program checks the sender and the exchange before using a record.
 The server keeps File ▸ Lock and checks the screen, manager and original
-approval deadline again at Commit. An abort ends suspended approval
-and tells Deskbar.
+approval deadline again at Commit. Its version 2 record says whether
+Passwords was awake. For a version 1 record the new server assumes it
+was awake, even with SSH off. After Ready, Passwords sends `Check(SYNC)`
+to learn the interval and confirms the reopen with `Applied`. An older
+agent sends `Check(0)`. Deskbar asks the user to update it before
+turning on approval. An abort ends suspended approval.
 
 Passwords queues Close after any local saves. A sync already sending
 finishes its receipt before the worker hands over the cached password
@@ -32841,18 +33680,20 @@ locked and explains why at the next password prompt. A crash leaves
 the committed vault and any completed sync receipt on disk. An unsaved
 edit held only in memory cannot survive a crash.
 
-A login that predates the private controls may have neither socket,
-or only the server socket after an earlier update. When an upgrade
-replaces the session and the server, the session offers the missing
-control once to the original Passwords agent. It checks the retained
-child and the installed program. Passwords checks its parent. The
-session introduces the pair only after it has started the new server.
-This works whichever child starts first. The offer carries no vault
-state. Unlock Passwords again, since the old session cannot prove
-whether File ▸ Lock was in effect. The window file cannot answer that
-question. A failed offer leaves ordinary prompts in place. If the
-update kept the old server and the key is gold but Passwords still
-asks, signing out and back in starts both children with their controls.
+A login that predates private controls may have neither socket or
+only the server socket. Session still offers the original agent a
+control during the first upgrade. A later update can also lose a
+socket if Passwords restarts before Session replaces it. Session
+checks for a missing control when it resumes, even if the update
+kept the same server. It can repair the link without signing out.
+
+Only a real login can reconnect its own live `olo-passwords --agent`
+child. Passwords watches for the offer in the private runtime folder.
+Both ends check the socket credentials and the installed executable
+before Session introduces a new pair. Session leaves standalone copies
+alone. A repair carries no vault key or approval. File ▸ Lock still
+applies, even after a screen unlock. To resume approval, enter the
+account password again in Deskbar.
 
 Run `tools/dev/security-reload IMAGE BUILD PROGRAMS REPORT` on the Fedora
 build machine to check this handover. Use one disposable `armada-vm`
@@ -35482,15 +36323,46 @@ next start if it couldn't be). `OLO_WEATHER_TOMORROW_URL`,
 `OLO_WEATHER_GEOCODE_URL`, `OLO_WEATHER_ADDRESS_URL` and
 `OLO_WEATHER_ZONE_URL` point them elsewhere (tests).
 
-**The key** (`key.rs`), always in Passwords: typed once in File ▸ Data
-Provider… and kept as Weather's own Password item ("Weather: tomorrow.io
-API key", `KeepSecret`, read back with `Secrets`), or a secret reference
-to one already there (`op://vault/item/[section/]field`, read with
-`Reference`, which Passwords answers once the person allows Weather
-that secret: "The keychain"). Either waits for Passwords to be
-unlocked. The key is held in memory while Weather runs, zeroed when
-dropped, and written nowhere else. With no key, the forecast's place
-says what's needed and offers Give a Key….
+**The key** (`key.rs`): typed once in File ▸ Data Provider… and kept
+as Weather's own Password item in Olo Passwords ("Weather: tomorrow.io
+API key", `KeepSecret`, read back with `Secrets`), or a secret
+reference to one already in the password manager chosen in Preferences
+▸ Security (`op://vault/item/[section/]field`). With Olo Passwords
+chosen, the reference is read with `Reference`, which Passwords answers
+once the person allows Weather that secret ("The keychain"). With
+1Password chosen, it is read from the 1Password app
+(`onepassword::resolve_here`, as "Olo Weather"), which asks the person
+whether to allow Weather; the Data Provider dialog and the fetch's
+"Waiting for 1Password…" name 1Password then. A missing 1Password
+reference (`onepassword::Error::NotFound`) shows a localized Weather
+message without exposing vault or item names. Weather follows the
+manager app_server names through `olo_kit::settings::watch_status`,
+which subscribes to settings events before taking its initial snapshot
+(and retries if that snapshot fails) so a manager change in the gap is
+never missed. Inside Olo, Weather waits for that watch to settle the
+initial manager choice before starting a reference read, and reports
+`Error::Settings` if app_server cannot be reached; outside Olo, Olo
+Passwords is selected at startup. `olo-weather --print --fetch` calls
+`key::manager_now()` only for `op://` references, so a settings outage
+does not block a kept key. A key read through a reference belongs to
+the manager it came from (`key::Keys`, by `key::Binding`: the provider,
+the key's source and the manager). When another manager is chosen, the
+key is let go of. A live binding and publication guard coordinates
+`remove_place`, `retire_superseded`, `tomorrow.rs`
+(`olo_net::across_changes_until` and `olo_net::nudge`) and
+`provider::keep`: a read or fetch for a removed place or superseded
+manager stops before starting a stale read, retrying on network changes
+or writing a cache file, and the place is fetched again from the new
+manager at once. Key and settings refusals are tracked against the
+current `key::Binding` apart from per-place provider rate limits, so
+newly added places honor an active wait and switching managers clears
+the previous manager's refusal without disturbing fresh places or
+provider limits. Refresh or a change of settings asks again, and an
+open Data Provider dialog updates its words while preserving unsaved
+edits in its fields. Either manager may wait to be unlocked. The key is
+held in memory while Weather runs, zeroed when dropped, and written
+nowhere else. With no key, the forecast's place says what's needed and
+offers Give a Key….
 
 **Deskbar's widgets** (`glance.rs`; Ben, 2026-11-15: "the weather app
 should make available a deskbar widget that is customizable and can
@@ -35518,8 +36390,23 @@ key and tries again when the counter or the key source changes. If
 Passwords was not running, the same counter lets the widget try again
 as soon as Passwords unlocks. The 15-minute retry still covers a missed
 notification. Unlocking does not shorten the wait after a denial. A
-fresh forecast from the app still appears immediately. Tests can use
-the "demo" provider for a forecast without a key.
+fresh forecast from the app still appears immediately. A widget never
+asks 1Password for a reference, because 1Password would show the
+person a window to allow or unlock it. With 1Password chosen, the
+widget shows the app's forecasts and asks the person to open Weather
+once they are 30 minutes old. The widget's state (the key it read, its
+wait for an unlock, its next try) is for one provider, key source and,
+for a reference, one manager: when Preferences changes the manager,
+app_server rewrites its settings file, the kit wakes the widget
+(`olo_kit::glance::serve` follows that file), and the widget starts
+again for the new manager. `ManagerCache` tracks `app_server.json` by
+modification time, size, inode and ctime (never treating two missing
+metadata reads as equal), clears its cache on query failure, and
+rechecks app_server when the file changes or when a reference fetch is
+due. Writing a fresh forecast to the shared cache clears any prior
+same-manager unlock wait, retry deadline and error so the widget
+neither wakes every minute while fresh nor replays an old wait at
+expiry. Tests can use the "demo" provider for a forecast without a key.
 
 **A place's own name** (Ben, 2026-11-15: "in the weather app i should
 be able to set custom names for places i've added"): File ▸ Rename
@@ -43602,6 +44489,71 @@ typed road is what is left where none is open
   leaves what the harness draws of a prompt.
 - **`delivers_natively`** (`AgentView`): whether every moment has a
   road of its harness's (today a Claude Code given the daemon's hooks).
+- **Managed MCP servers and skills** (Armada requests 130 and 131).
+  The app and `oa` use `Request::Mcp` and `Request::Skill`. The daemon
+  checks the caller on the run socket. A project's named lead can make
+  changes there at the user's request. Only people manage host entries
+  or sign in. The SQLite `integrations` table keeps entries by project,
+  kind and name. Host entries use a separate scope. The same display
+  name can occur in both. An old database starts with no entries.
+  People can replace TREE with `--host` even before they create a
+  project. For example, `oa mcp list --host` lists the host's servers.
+  Host stdio tests run in the account's home.
+
+  `oa mcp add TREE NAME --url URL --auth oauth --harnesses claude,codex`
+  leaves sign-in to a person. Codex 0.177.4 accepted a per-start server
+  with `mcp login --no-browser`. A person uses `oa mcp sign-in TREE NAME
+  --harness codex`, opens the URL, then supplies the callback URL on
+  standard input to `oa mcp finish TREE NAME`. Use `oa mcp cancel TREE
+  NAME` to close it. Editing or removing the server cancels sign-in.
+  The process expires after five minutes. Codex owns
+  its credentials. Claude Code 2.1.346 accepted the server at launch
+  but its login command couldn't see it. Antigravity 1.5.30 lists the
+  host's servers. Armada reads their names only. Pi has no managed MCP
+  support. Leave account connectors under their existing switch.
+
+  In Armada, open MCPs & Skills after Vault. The View menu and
+  `olo-armada --tab mcps` or `--tab skills` open the same lists. A
+  project and its host can each have a server with the same name.
+  Keep the selected entry's scope, ID and revision with its dialog.
+  Check them on the host before changing an existing server. The Vault
+  picker uses the project's item summaries and never reads a value.
+  Closing Sign In cancels the pending request. Never put the return URL
+  in the window's saved state.
+
+  Import Skill previews the files and every destination. Compare the
+  preview again before copying. Each preview of a new import gets a
+  temporary ID, so compare the contents and destinations independently
+  of that ID. Open Files to check an installed copy, or Reload to see
+  when each agent can use the revision.
+
+  The start supplies one Codex `mcp_servers` table. Two overrides lost
+  the account's disables in a private probe. Claude Code receives a
+  single JSON configuration with its existing connector policy.
+  A Vault binding names an item and a field. Host entries cannot bind
+  them. The daemon checks the share and field when saving the binding,
+  testing and starting. Only the selected server receives the value.
+  The run bridge uses the run's own socket and an opaque revision.
+  Before each HTTP request it checks the run, server revision, enabled
+  program and shared field again. A stdio child gets its environment
+  once, at launch.
+  `oa mcp test TREE NAME` starts the specified program or contacts the
+  configured URL. It initializes the server and asks for the tool list.
+  It reports a count or failure, never server output. OAuth servers
+  need a check from the signed-in client.
+
+  `oa skill import TREE NAME --from FOLDER --harnesses claude,codex
+  --preview` reads a local folder containing SKILL.md. Review the files
+  and destinations before omitting `--preview`. Armada skips missing
+  worktrees, the daemon's state, the account's home and checkouts that
+  overlap other projects. Claude Code reads
+  `.claude/skills`. Codex reads `.agents/skills`, a folder it shares
+  with Antigravity and Pi. Updating or removing an import compares all
+  its files with the installed revision first. The host's own copies
+  and Olo's built-in installer stay separate. `oa skill reload TREE NAME`
+  reports the revision and the next start for each agent. It sends no
+  message and never restarts a running agent.
+
 - **The account's MCP connectors, off unless a person switches them
   on** (`AgentPolicy.account_mcp`, `oa agent assist … --account-mcp
   on|off`). Off, Claude Code is started with `--strict-mcp-config`
@@ -49005,6 +49957,29 @@ in it is a fixture, a demo or a painted stand-in):
   Armada removes and count the approval rules it drops. Armada keeps
   no copy of their values. Project templates remain available to
   other agents.
+  A managed Codex agent that stops on OpenAI’s cybersecurity/Daybreak
+  content notice (`ⓘ This content can't be shown` anchored immediately
+  above `field_span`, with no later prompt, reply, tool call, working
+  status, or open rollout turn) reuses the same transcript handover
+  machinery (`change_harness::fresh_same_harness_handover` and
+  `codex_filter_handover.rs`) for at most one automatic fresh-session
+  retry. This does not attempt to bypass legitimate security triggers:
+  OpenAI’s filter fires false positives frequently on ordinary, safe
+  coding work, and any genuinely blocked request triggers the notice
+  again in the unmodified fresh session and stops for a person. The
+  fresh run keeps all Codex settings, account, policy, queued inbox
+  messages, and standing reminders, and receives a neutral transcript
+  handover prompt that mentions no filter or safety block. Armada
+  persists the claim in SQLite `daemon_meta` (`codex_filter_handover/…`)
+  before stopping the old run so restarts and redraws never retry twice.
+  If the notice reappears before genuine independent work completes in
+  the new session, Armada leaves the agent in `ContentFiltered`
+  (`needs_attention`), emits a `DaemonNotice` / Activity item for a
+  person, suppresses Keep It Going without altering stored settings or
+  counters, and holds automated and peer sends while still delivering
+  direct human messages and terminal input. Personal terminals,
+  read-only forks, paused or draining runs, standing boxes or menus,
+  active typing or drafts, and already-pending handovers are excluded.
 - **Status** (`board.rs`, `fleet.rs`, `jobs_view.rs`; the Status Board
   until ARMADA-HOST-8 B, its `MainTab::Board`, `tab.board`, `--tab
   board` and `board_view` kept, so a window saved before opens on the
@@ -49961,8 +50936,9 @@ in it is a fixture, a demo or a painted stand-in):
   handed over from older daemons isolate too.
 - **Every piece on a host follows Armada's release `X` (`host_sync.rs`,
   `update_bar.rs`, `host_setup.rs`, `tools/dev/host-upgrade`)** (Ben,
-  2026-12-10, request 142). Release builds stamp `OLO_RELEASE_TAG` and
-  `OLO_RELEASE_VERSION` at compile time (`crates/armada-proto/src/release.rs`);
+  2026-12-10, request 142). Release builds stamp `OLO_RELEASE_TAG`,
+  `OLO_RELEASE_VERSION` and the publishing repository, `OLO_RELEASE_REPO`,
+  at compile time (`crates/armada-proto/src/release.rs`);
   dev builds set `is_release: false` in `DaemonStatus` so a dev or test
   daemon downloads nothing and marks nothing pending for a release
   mismatch. On every release upgrade of a host (Set Up Again…, daemon
